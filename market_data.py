@@ -40,6 +40,11 @@ _BROWSER_UA = ("Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) "
                "AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36")
 
 FRED_CSV = "https://fred.stlouisfed.org/graph/fredgraph.csv?id={series}&cosd={start}"
+# FRED's Akamai edge only passes User-Agents it recognises as standard HTTP
+# tools. A custom UA ("Horizon market-check") or a browser UA from a non-browser
+# TLS stack gets its stream dropped and the request hangs until the timeout.
+FRED_UAS = ("Python-urllib/3", "curl/8.7.1")
+FRED_TIMEOUT = 15
 CNN_FG = "https://production.dataviz.cnn.io/index/fearandgreed/graphdata"
 WIKI_SP500 = "https://en.wikipedia.org/wiki/List_of_S%26P_500_companies"
 YAHOO_SPARK = ("https://query1.finance.yahoo.com/v7/finance/spark"
@@ -56,8 +61,8 @@ _NET_ERRORS = (URLError, HTTPError, TimeoutError, ValueError, KeyError,
                TypeError, IndexError)
 
 
-def _http(url, timeout=30, browser=False):
-    ua = _BROWSER_UA if browser else "Horizon market-check"
+def _http(url, timeout=30, browser=False, ua=None):
+    ua = ua or (_BROWSER_UA if browser else "Horizon market-check")
     headers = {"User-Agent": ua}
     if browser:
         headers.update({
@@ -90,10 +95,16 @@ def fetch_stl_fed(series="STLFSI4"):
     out on FRED's side; a 180-day window returns instantly.
     """
     start = (date.today() - timedelta(days=180)).isoformat()
-    try:
-        text = _http(FRED_CSV.format(series=series, start=start))
-    except _NET_ERRORS as e:
-        return _err("fred", f"FRED fetch failed: {e}")
+    url = FRED_CSV.format(series=series, start=start)
+    text = None
+    for ua in FRED_UAS:
+        try:
+            text = _http(url, timeout=FRED_TIMEOUT, ua=ua)
+            break
+        except _NET_ERRORS as e:
+            err = e
+    if text is None:
+        return _err("fred", f"FRED fetch failed: {err}")
     rows = [r for r in csv.reader(io.StringIO(text)) if len(r) >= 2]
     for obs_date, raw in reversed(rows[1:]):
         try:

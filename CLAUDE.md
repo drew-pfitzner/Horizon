@@ -405,6 +405,9 @@ Constraints learned the hard way:
   returns the cached value with a `stale` flag, and `market_data_job` recomputes it in
   a background thread (`POST /api/market-data/s5fi/refresh`, poll `/s5fi/status`).
 - FRED times out serving the full series; the fetch asks for a 180-day window.
+- FRED's Akamai edge drops requests whose User-Agent isn't a recognised HTTP tool
+  (`Horizon market-check` and browser UAs both hang until timeout; Python's default,
+  curl and wget pass). `fetch_stl_fed` therefore sends `FRED_UAS`, never the app UA.
 
 **Auto-fill** (`market_data_job.auto_fill`): fetches all six and upserts the day's
 `market_check` row via the shared `routes.market_check.upsert_values`, so scheduled
