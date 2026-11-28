@@ -15,6 +15,7 @@ from routes.company import bp as company_bp
 from routes.prefill import bp as prefill_bp
 from routes.alerts import bp as alerts_bp
 from routes.market_data import bp as market_data_bp
+from routes.backtest import bp as backtest_bp
 
 
 def create_app():
@@ -32,6 +33,7 @@ def create_app():
     app.register_blueprint(prefill_bp, url_prefix="/api/prefill")
     app.register_blueprint(alerts_bp, url_prefix="/api/alerts")
     app.register_blueprint(market_data_bp, url_prefix="/api/market-data")
+    app.register_blueprint(backtest_bp, url_prefix="/api/backtest")
 
     # Home Screen web app manifest. Served from the root (not /static) so its
     # scope covers the whole app, with the registered media type.

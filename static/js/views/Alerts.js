@@ -342,6 +342,7 @@ export const Alerts = {
         <p class="text-muted sig-note">Buy: RSI closed under the armed level within the window, RSI up on yesterday,
           %D under its max with %K above. Sell: RSI over its min and turning down, %D over its min with %K below.
           These apply to every watched ticker on the next check.</p>
+        <p class="text-muted sig-note"><router-link to="/backtest">Backtest results →</router-link> where the armed window and volume tolerance defaults came from.</p>
       </template>
     </div>
 

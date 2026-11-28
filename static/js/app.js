@@ -6,6 +6,7 @@ import { Alerts } from "./views/Alerts.js";
 import { Trades } from "./views/Trades.js";
 import { SmartMoney } from "./views/SmartMoney.js";
 import { Settings } from "./views/Settings.js";
+import { Backtest } from "./views/Backtest.js";
 import { get, isoToday, fmtCcy, fxRate, fmtDaysSince } from "./utils.js";
 import { ICONS, NAV, TAB_COUNT, navActive, navTitle, gateTone, gateIcon, gatePill, actionTone } from "./ui.js";
 
@@ -30,6 +31,7 @@ const router = createRouter({
     { path: "/trades", component: Trades },
     { path: "/smart-money", component: SmartMoney },
     { path: "/settings", component: Settings },
+    { path: "/backtest", component: Backtest },
   ],
 });
 

@@ -61,6 +61,7 @@ cd Horizon
 - `/api/trades/import` — CSV preview/apply for the broker import
 - `/api/smart-money` — Guru + ticker search (queries smart_money.db), 13F update + weekly schedule
 - `/api/market-data` — Live indicator snapshot, S5FI rebuild, market-check auto-fill schedule
+- `/api/backtest/results` — the last `backtest.py run` (read-only; the page is `/#/backtest`, linked from Alerts)
 - `/api/valuation` — Equity multiple calculator (inputs: 5yr ROE, payout ratio, equity, shares; outputs: valuation + discount %)
 
 **Components** (Vue.js in `static/js/views/`)
@@ -480,7 +481,7 @@ hand also works, but the next CSV that touches that position will re-derive the
 columns the importer owns (entry/exit dates, prices, share count, fees) — notes,
 strategy and sector are never overwritten.
 
-**Tests**: `venv/bin/python -m unittest discover -s tests -t .` — 146 cases across
+**Tests**: `venv/bin/python -m unittest discover -s tests -t .` — 169 cases across
 the importer, the alert catch-up and sizing (`tests/test_sizing.py`: lot tier,
 Tiered fees, Account Summary NAV). The importer's cover re-imports, overlapping
 windows, both import orders, scale-ins, sell-outs, partial exits in both shapes,
@@ -496,6 +497,11 @@ arming and its window, RSI rising 1, the volume tolerance, the sell rule's falli
 RSI and HIGH threshold (string and per-day map), every `decide()` branch (NO TRADE,
 Value/Swing, the cap, profit after fees, EXIT), held-back runs, the snapshot note,
 the label migration, the Buy list from Candidates, and the research/prefill routes.
+`tests/test_backtest.py` (step 6, no DB, no network) covers Terry's PDF rows (unicode
+minus, blank Position Size, open rows, file names, the AU→US date), the legacy rule
+set, the Value proxy, every simulator rule (BUY, ADD on Value under the cap, profit-only
+SELL, cash limit, lot tier, Swing stop, Value exit 70), Terry's replay, buy-and-hold,
+the metrics, near-Terry, the plateau rule both ways, and the results route.
 Test modules that touch the DB must sort
 after `test_ibkr_import.py` (it sets `HORIZON_DB_PATH` outright; the others
 `setdefault`). `tests/test_ui.py` (step 3)
@@ -632,6 +638,43 @@ Pulls XBRL company facts → 10-item Fundamentals checklist + score, SM holding 
 **Unsupported:** IFRS / foreign 20-F filers (e.g. SAP) report under `ifrs-full`, not `us-gaap` — returns a clear "not supported" message. Foreign filers that file 10-K in us-gaap (CHKP, ACN, GRMN) work fine.
 
 **App integration (Prefill):** `research_cli.py` is also the shared engine behind the app's Prefill. `analyze()` returns a rich dict; `to_horizon_prefill()` maps it to Horizon form fields (checklist flags keyed by DB column name + `roe1..5`/`payout1..5` latest-first with payout as %). `routes/prefill.py` exposes `GET /api/prefill/<ticker>`. The **Prefill** button in the Research view fills the fundamentals checklist + Price<MOS and sets the label from Quality (leaves technicals/notes alone); the one in the Valuation view fills ROE/payout/equity/shares/price. Both show a banner with verdict + financial/veto warnings. Network-bound (SEC + Yahoo), so it's an explicit button click, not on-blur. Payout is emitted as % (form divides by 100 before the API), and non-dividend years are 0 (not omitted) so the 5-yr median isn't skewed.
+
+## Backtest (`backtest.py`, spec §7, step 6)
+
+`venv/bin/python backtest.py run [--terry-dir ~/Downloads] [--refresh]` (also
+`fetch` for bars only, `show` to reprint). It runs the alert engine itself
+(`signals.evaluate`), with `fees.tiered_commission` and the MED lot table. Output
+goes to `results.json` in `HORIZON_BACKTEST_DIR` (default `data/backtest/`, so it
+stays out of git with the bars cache). The Backtest page (`/#/backtest`) renders it.
+The full method is the module docstring, shown on the page too. Key choices:
+
+- **Universe**: every USD ticker in Terry's ST/LT PDFs (`YYYYMMDD_ST_…-Past_History.pdf`
+  etc., parsed with `pypdf`, `pdftotext` fallback). Trades replayed = the latest ST
+  Past History + Current. Terry's dates are Australian, so a trade maps to the last US
+  session on or before the day before. `SYMBOL_ALIASES` maps his `BRK`/`BF` to the
+  class-B symbols. About 48 delisted names have no Yahoo history (≈8% of his US trades).
+  Run on 2026-11-28, Yahoo also returned only one bar for QRVO, WBD, EA, CMA and PSKY.
+- **Bars**: Yahoo chart, one ticker per call, 0.6s pause, 429 backoff. Cached per
+  ticker, refetched after 3 days. A generic UA is used, never the app's.
+- **Sim**: A$10k per window, FX ignored. MED tier (no gate history). Fills at the
+  signal close. Every stock counts as a Candidate, so EXIT never fires. **Value proxy**:
+  close ≤ 90% of the trailing 252-bar median.
+- **Selection**: score = CAGR ÷ max DD on 2016–2023. A non-default armed window, volume
+  tolerance or stop is kept only if every neighbour is within 20%. The chosen set then
+  runs once on 2024 → latest bar. Terry is replayed at his position sizes and prices.
+- **Result (2026-11-28)**: chosen = the spec defaults (arm 5, vol 90%, no Value exit, no
+  Swing stop), so nothing in the settings moved. `signals.VALUE_EXIT_RSI` /
+  `SWING_STOP_PCT = None` record §4 (a)/(b). Out of sample:
+
+  | Run | CAGR | Max drawdown | Invested | Near Terry's entries |
+  |---|---|---|---|---|
+  | Chosen | 5.2% | 23.3% | 96% | 66% |
+  | Terry ST (replayed) | 0.1% | 9.9% | 33% | — |
+  | SPY | 16.1% | 19.0% | — | — |
+
+  Profit-only selling holds losers indefinitely, which is why the sim stays ~95%
+  invested and its drawdown is twice Terry's. That fails the §0 goal on drawdown and the
+  40–60% band. Open question for the user, not a settled decision.
 
 ## Pine Script (`horizon_signal.pine`)
 

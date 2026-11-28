@@ -27,8 +27,18 @@ Edge-trigger: a signal fires only on the first bar its condition goes true
 (cond and not cond[-1]), exactly like the Pine `buyCond and not buyCond[1]`.
 """
 
-# Spec §3/§4 defaults. The armed window and volume tolerance are the open
-# choices the backtest (§7) settles.
+# Spec §3/§4 defaults, confirmed by the backtest (§7, `backtest.py`, run
+# 2026-11-28): armed window 5 and volume tolerance 90% stay. 80% scored best
+# in sample but its neighbour (90%) fell off by more than 20%, so it failed
+# the plateau rule.
+#
+# §4's two backtest choices, now hard-coded (nothing to configure):
+#   (a) Value exit: none. Value stocks use the same SELL rule (RSI > 60);
+#       the RSI-70-then-back-below exit did not earn its place.
+#   (b) Swing emergency stop: none. 15% and 25% both scored lower.
+VALUE_EXIT_RSI = None
+SWING_STOP_PCT = None
+
 DEFAULTS = {
     "rsi_length": 14,
     "buy_rsi_arm": 35,         # BUY: RSI must have closed below this ...
