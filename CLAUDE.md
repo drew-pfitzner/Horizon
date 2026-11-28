@@ -219,7 +219,7 @@ docker compose down             # Stop
   no Trade/Invest split (`kind` is accepted and ignored). **BUY** edge = *armed*
   (RSI closed < `buy_rsi_arm` 35 on one of the last `arm_window` 5 bars, today
   included) + RSI above yesterday's (exactly 1 bar; `rsi_rising_bars` is gone)
-  + %D < 20 and %K > %D + volume ≥ `vol_tolerance_pct` 90% of its 10-bar MA.
+  + %D < 20 and %K > %D + volume ≥ `vol_tolerance_pct` 80% of its 10-bar MA.
   **SELL** edge = RSI > `sell_rsi` 60 (`sell_rsi_high` 55 when market risk is
   HIGH) and below yesterday's + %D > 80 and %K < %D. `evaluate(bars, params,
   risk=)` takes the level as a string or a `{date: level}` map (for the
