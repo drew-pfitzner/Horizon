@@ -481,7 +481,7 @@ hand also works, but the next CSV that touches that position will re-derive the
 columns the importer owns (entry/exit dates, prices, share count, fees) — notes,
 strategy and sector are never overwritten.
 
-**Tests**: `venv/bin/python -m unittest discover -s tests -t .` — 169 cases across
+**Tests**: `venv/bin/python -m unittest discover -s tests -t .` — 170 cases across
 the importer, the alert catch-up and sizing (`tests/test_sizing.py`: lot tier,
 Tiered fees, Account Summary NAV). The importer's cover re-imports, overlapping
 windows, both import orders, scale-ins, sell-outs, partial exits in both shapes,
@@ -662,8 +662,12 @@ The full method is the module docstring, shown on the page too. Key choices:
 - **Selection**: score = CAGR ÷ max DD on 2016–2023. A non-default armed window, volume
   tolerance or stop is kept only if every neighbour is within 20%. The chosen set then
   runs once on 2024 → latest bar. Terry is replayed at his position sizes and prices.
-- **Result (2026-11-28)**: chosen = the spec defaults (arm 5, vol 90%, no Value exit, no
-  Swing stop), so nothing in the settings moved. `signals.VALUE_EXIT_RSI` /
+- **Result (2026-11-28)**: the grid rule picked the spec defaults (arm 5, vol 90%, no
+  Value exit, no Swing stop), and that's what `results.json` / the page show. The user
+  then moved **volume to 80%**. On one continuous 2016 → Nov 2026 run it scored best:
+  9.7%/yr with a 38% max drawdown, against 8.7% / 42.5% at 90%, with 75/85% close behind.
+  `signals.DEFAULTS` is 80, and `init_db` moves a stored 90 to 80 once
+  (`migrated_vol_tolerance_80` marker). `signals.VALUE_EXIT_RSI` /
   `SWING_STOP_PCT = None` record §4 (a)/(b). Out of sample:
 
   | Run | CAGR | Max drawdown | Invested | Near Terry's entries |
@@ -674,7 +678,9 @@ The full method is the module docstring, shown on the page too. Key choices:
 
   Profit-only selling holds losers indefinitely, which is why the sim stays ~95%
   invested and its drawdown is twice Terry's. That fails the §0 goal on drawdown and the
-  40–60% band. Open question for the user, not a settled decision.
+  40–60% band. An invested cap (40–70%) and a loss time limit (3–12 months) were tested.
+  They cut the drawdown to 13–25%, but returned ≈0% on 2024–26. **The user chose neither**,
+  to stay close to Terry's plan (no stops, no portfolio cap).
 
 ## Pine Script (`horizon_signal.pine`)
 

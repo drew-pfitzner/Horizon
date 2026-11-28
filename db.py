@@ -237,6 +237,20 @@ def init_db():
                 "INSERT OR IGNORE INTO settings (key, value) VALUES (?, ?)",
                 (k, json.dumps(v)),
             )
+        # Step 6 moved the volume tolerance default 90 → 80: a stored value
+        # still at the old default follows it, once (a marker keeps a later
+        # hand-set 90 from being undone on the next boot).
+        if not db.execute("SELECT 1 FROM settings WHERE key = 'migrated_vol_tolerance_80'").fetchone():
+            row = db.execute("SELECT value FROM settings WHERE key = 'alert_signal'").fetchone()
+            try:
+                sig = json.loads(row[0]) if row else None
+            except (TypeError, ValueError):
+                sig = None
+            if isinstance(sig, dict) and sig.get("vol_tolerance_pct") == 90:
+                sig["vol_tolerance_pct"] = 80
+                db.execute("UPDATE settings SET value = ? WHERE key = 'alert_signal'",
+                           (json.dumps(sig),))
+            db.execute("INSERT INTO settings (key, value) VALUES ('migrated_vol_tolerance_80', 'true')")
         # Replaced by commission_tiered (IBKR Tiered, fees.py).
         db.execute("DELETE FROM settings WHERE key = 'commission_pct'")
         _add_column_if_missing(db, "alert_watch", "last_checked_bar", "TEXT")

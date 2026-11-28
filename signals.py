@@ -27,10 +27,11 @@ Edge-trigger: a signal fires only on the first bar its condition goes true
 (cond and not cond[-1]), exactly like the Pine `buyCond and not buyCond[1]`.
 """
 
-# Spec §3/§4 defaults, confirmed by the backtest (§7, `backtest.py`, run
-# 2026-11-28): armed window 5 and volume tolerance 90% stay. 80% scored best
-# in sample but its neighbour (90%) fell off by more than 20%, so it failed
-# the plateau rule.
+# Spec §3/§4 defaults, set by the backtest (§7, `backtest.py`, 2026-11-28):
+# armed window 5 stays; volume tolerance 80% (was 90%). On one continuous
+# 2016 → Nov 2026 run 80% scored best (9.7%/yr, 38% max drawdown, vs 8.7% / 42.5%
+# at 90%), with 75/85% close behind. The user chose this over an invested cap
+# or a time limit, to stay close to Terry's plan.
 #
 # §4's two backtest choices, now hard-coded (nothing to configure):
 #   (a) Value exit: none. Value stocks use the same SELL rule (RSI > 60);
@@ -52,7 +53,7 @@ DEFAULTS = {
     "stoch_sell_min": 80,      # SELL: Stoch %D min
     "use_vol_filter": True,    # BUY: require volume >= tolerance × MA
     "vol_ma_length": 10,
-    "vol_tolerance_pct": 90,   # BUY: volume at least this % of its MA
+    "vol_tolerance_pct": 80,   # BUY: volume at least this % of its MA
 }
 
 # Value bounds, used by the API to validate user input.

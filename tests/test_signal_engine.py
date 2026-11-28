@@ -94,14 +94,28 @@ class Engine(unittest.TestCase):
 
     def test_volume_tolerance(self):
         rsi = [40, 30, 31]
-        self.assertEqual(self.buys(self.run_engine(rsi, vol=[100, 100, 92])), [2])
-        self.assertEqual(self.buys(self.run_engine(rsi, vol=[100, 100, 89])), [])
+        self.assertEqual(self.buys(self.run_engine(rsi, vol=[100, 100, 82])), [2])
+        self.assertEqual(self.buys(self.run_engine(rsi, vol=[100, 100, 79])), [])
         self.assertEqual(self.buys(self.run_engine(rsi, vol=[100, 100, 92],
                                                    params={"vol_tolerance_pct": 100})), [])
         self.assertEqual(self.buys(self.run_engine(rsi, vol=[100, 100, 100],
                                                    params={"vol_tolerance_pct": 100})), [2])
         self.assertEqual(self.buys(self.run_engine(rsi, vol=[100, 100, 10],
                                                    params={"use_vol_filter": False})), [2])
+
+    def test_vol_default_migration(self):
+        # Step 6: a stored 90 (the old default) moves to 80 once; a later 90 stays.
+        import json
+        _reset_db()
+        with dbmod.get_db() as db:
+            db.execute("DELETE FROM settings WHERE key = 'migrated_vol_tolerance_80'")
+            db.execute("UPDATE settings SET value = ? WHERE key = 'alert_signal'",
+                       (json.dumps({"vol_tolerance_pct": 90, "arm_window": 5}),))
+        dbmod.init_db()
+        self.assertEqual(dbmod.get_setting("alert_signal")["vol_tolerance_pct"], 80)
+        dbmod.set_setting("alert_signal", {"vol_tolerance_pct": 90})
+        dbmod.init_db()
+        self.assertEqual(dbmod.get_setting("alert_signal")["vol_tolerance_pct"], 90)
 
     def test_edge_trigger_fires_once(self):
         self.assertEqual(self.buys(self.run_engine([40, 30, 31, 32, 33])), [2])
@@ -112,7 +126,7 @@ class Engine(unittest.TestCase):
                                    "stoch_buy_max": 25})
         self.assertNotIn("rsi_rising_bars", p)
         self.assertEqual(p["stoch_buy_max"], 25)
-        self.assertEqual((p["arm_window"], p["vol_tolerance_pct"]), (5, 90))
+        self.assertEqual((p["arm_window"], p["vol_tolerance_pct"]), (5, 80))
 
     # -- SELL --------------------------------------------------------------
 

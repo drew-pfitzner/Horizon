@@ -321,15 +321,15 @@ Exceptions: step 2's prompt says to stop for approval after publishing the mock-
   - profit-only SELL, thesis EXIT
   - Candidate / Written off
 - [x] **6. Backtest:** harness and results page, then promote the winners to the defaults. Run 2026-11-28 (`backtest.py`, page `/#/backtest`):
-  - **Winners = the spec defaults:** armed window 5, volume 90%, **(a) no Value exit** (same SELL rule), **(b) no Swing stop**. Step 7's Pine uses these.
-  - Vol 80% led in sample but failed the plateau rule.
+  - **Final:** armed window 5, **volume 80%** (the user's call, best over 2016 → Nov 2026 in one run), **(a) no Value exit** (same SELL rule), **(b) no Swing stop**. Step 7's Pine uses these.
+  - The grid's plateau rule had kept 90%. An invested cap and a loss time limit were tested and rejected by the user, to stay close to Terry's plan.
   - Out of sample (2024 → Nov 2026), chosen vs Terry ST vs SPY: CAGR 5.2% / 0.1% / 16.1%, max drawdown 23.3% / 9.9% / 19.0%, invested 96% / 33% / 100%.
 - [ ] **7. Pine:** both scripts to the final rules
 - [ ] **8. Research automation:** Terry PDF import, weekly Prefill job
 
 ## Open items
 
-- **Backtest misses the §0 goal:** the drawdown is worse than Terry's and the account is ~95% invested, against a 40–60% target. Cause: the profit-only SELL holds losers with no limit, and lots keep coming while there is cash. The user to decide whether this changes the rules (e.g. a portfolio-level invested cap). Not changed in step 6.
+- **Backtest misses the §0 drawdown and invested targets:** the account sits ~95% invested, and its drawdown is about twice Terry's. Accepted by the user on 2026-11-28 to stay close to Terry's plan: no invested cap, no time limit.
 
 - **Which Horizon instance is live:** this Mac's `data/horizon.db` has only 2 trades and no fills, and its nightly auto-update is failing (`cannot run ssh`). Confirm before relying on local trade data. IBKR (connector or statement) is the source of truth for trades.
 - **ntfy:** app and topic already set up on the live instance. Still to do there: set **Open Horizon on tap** (`ntfy_click_url`, the Tailscale address) in Settings → Alert Notifications.
