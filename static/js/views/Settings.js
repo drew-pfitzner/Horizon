@@ -62,6 +62,10 @@ export const Settings = {
       smSchedule: { enabled: false, day: 6, time: "07:00", day_name: "Sunday", next_run: null, last_auto_run: null },
       savingSmSchedule: false,
       smScheduleMessage: null,
+      pfSchedule: { enabled: true, day: 5, time: "08:00", next_run: null, last_run: null, running: false },
+      pfMessage: null,
+      pfMessageClass: "",
+      savingPf: false,
       smScheduleMessageClass: "",
       weekdays: ["Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday"],
       mcAuto: { enabled: false, time: "16:40", last_run: null },
@@ -425,13 +429,39 @@ export const Settings = {
     },
     async loadSchedules() {
       try {
-        const [sm, mc] = await Promise.all([
+        const [sm, mc, pf] = await Promise.all([
           get("/api/smart-money/schedule"),
           get("/api/market-data/auto"),
+          get("/api/research-import/schedule").catch(() => null),
         ]);
         this.smSchedule = sm;
         this.mcAuto = mc;
+        if (pf) this.pfSchedule = pf;
       } catch (e) { console.error(e); }
+    },
+    async savePfSchedule(runNow) {
+      this.savingPf = true;
+      this.pfMessage = null;
+      try {
+        this.pfSchedule = await put("/api/research-import/schedule", {
+          enabled: this.pfSchedule.enabled,
+          day: Number(this.pfSchedule.day),
+          time: this.pfSchedule.time,
+        });
+        if (runNow) {
+          await post("/api/research-import/run", {});
+          this.pfMessage = "Running — results land on Research → Import";
+        } else {
+          this.pfMessage = "Saved";
+        }
+        this.pfMessageClass = "text-green";
+      } catch (e) {
+        this.pfMessage = `Error: ${e.message}`;
+        this.pfMessageClass = "text-red";
+      } finally {
+        this.savingPf = false;
+        setTimeout(() => { this.pfMessage = null; }, 4000);
+      }
     },
     async saveSmSchedule() {
       this.savingSmSchedule = true;
@@ -733,6 +763,42 @@ export const Settings = {
             {{ savingSmSchedule ? "Saving…" : "Save" }}
           </button>
           <span :class="smScheduleMessageClass">{{ smScheduleMessage }}</span>
+        </div>
+      </div>
+
+      <div class="card">
+        <h3>Weekly Research Prefill</h3>
+        <p class="text-muted">
+          Re-runs Prefill on every holding and every confirmed Candidate, so the label, the
+          valuation and the research date stay current (a live Candidate never ages off the Buy
+          list). Written-off stocks wait for an import or a hand Prefill. A label that changes
+          waits for Confirm on Research → Import. If the machine is off at the slot, it runs
+          when Horizon next starts.
+        </p>
+        <div class="settings-fields">
+          <div class="field">
+            <label>Day</label>
+            <select v-model.number="pfSchedule.day">
+              <option v-for="(d, i) in weekdays" :key="i" :value="i">{{ d }}</option>
+            </select>
+          </div>
+          <div class="field">
+            <label>Time (US/Eastern)</label>
+            <input type="text" v-model="pfSchedule.time" placeholder="08:00" style="max-width: 8rem;">
+          </div>
+        </div>
+        <label class="check-inline">
+          <input type="checkbox" v-model="pfSchedule.enabled"> Weekly Prefill enabled
+        </label>
+        <p class="text-muted" v-if="pfSchedule.enabled">
+          Next run {{ fmtDateTime(pfSchedule.next_run) }}<template v-if="pfSchedule.last_run"> · last ran {{ fmtDateTime(pfSchedule.last_run.at) }} ({{ pfSchedule.last_run.ok }} updated<template v-if="pfSchedule.last_run.failed">, {{ pfSchedule.last_run.failed }} failed</template>)</template>
+        </p>
+        <div class="toolbar">
+          <button class="btn-primary" :disabled="savingPf" @click="savePfSchedule(false)">
+            {{ savingPf ? "Saving…" : "Save" }}
+          </button>
+          <button class="btn-ghost" :disabled="savingPf || pfSchedule.running" @click="savePfSchedule(true)">Run now</button>
+          <span :class="pfMessageClass">{{ pfMessage }}</span>
         </div>
       </div>
 

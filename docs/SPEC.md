@@ -325,7 +325,7 @@ Exceptions: step 2's prompt says to stop for approval after publishing the mock-
   - The grid's plateau rule had kept 90%. An invested cap and a loss time limit were tested and rejected by the user, to stay close to Terry's plan.
   - Out of sample (2024 → Nov 2026), chosen vs Terry ST vs SPY: CAGR 5.2% / 0.1% / 16.1%, max drawdown 23.3% / 9.9% / 19.0%, invested 96% / 33% / 100%.
 - [x] **7. Pine:** both scripts to the final rules (signals.py engine, Value/Swing, Quality, Auto risk, Tiered fees, lot table, 5% cap, profit-only SELL, EXIT). `tests/test_pine.py` runs the Pine engine lines against `signals.evaluate`.
-- [ ] **8. Research automation:** Terry PDF import, weekly Prefill job
+- [x] **8. Research automation:** Terry PDF import, weekly Prefill job. Research → Import reads the Weekly Summary and ST/LT Current PDFs (USD stocks, no ETFs); new and reappearing Written-off tickers are Prefilled with a valuation and wait for **Confirm** (`confirmed = 0`, ignored by the Buy list and decisions until then). Weekly Prefill (fifth scheduler, Sat 08:00 ET, on by default) re-runs holdings + confirmed Candidates in place and refreshes the research date; a changed label waits for Confirm. Home shows the Terry import's age.
 
 ## Open items
 

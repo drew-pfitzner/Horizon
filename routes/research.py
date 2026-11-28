@@ -36,6 +36,9 @@ def _payload_to_args(p, ticker_required=True):
         "fundamentals_score": fund_score,
         "decision": labels.normalise(p.get("decision")),
         "notes": p.get("notes") or "",
+        # Saving from the form is the Confirm (spec §8): a row a job wrote
+        # stops waiting the moment you press it.
+        "confirmed": 1,
         **flags,
     }, None
 
@@ -75,7 +78,7 @@ def create():
     now = datetime.now().isoformat(timespec="seconds")
 
     cols = ["ticker", "company_name", "date_researched", "fundamentals_score",
-            "decision", "notes", *ALL_FLAGS, "created_at", "updated_at"]
+            "decision", "notes", "confirmed", *ALL_FLAGS, "created_at", "updated_at"]
     placeholders = ", ".join(["?"] * len(cols))
     values = [args[c] if c in args else 0 for c in cols[:-2]] + [now, now]
 
@@ -97,7 +100,8 @@ def update(rid):
         return jsonify({"success": False, "error": err}), 400
     now = datetime.now().isoformat(timespec="seconds")
 
-    set_cols = ["company_name", "date_researched", "fundamentals_score", "decision", "notes", *ALL_FLAGS]
+    set_cols = ["company_name", "date_researched", "fundamentals_score", "decision", "notes",
+                "confirmed", *ALL_FLAGS]
     if args["ticker"]:
         set_cols.insert(0, "ticker")
     set_clause = ", ".join(f"{c} = ?" for c in set_cols) + ", updated_at = ?"

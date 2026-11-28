@@ -1,4 +1,4 @@
-import { get, fmtDaysSince, fmtDateTime, fmtCcy, fxRate } from "../utils.js";
+import { get, fmtDate, fmtDaysSince, fmtDateTime, fmtCcy, fxRate } from "../utils.js";
 import { gateTone, gateIcon, riskTone, actionTone, lotsFor, ringGeometry, bandNote, fmtLocalWhen } from "../ui.js";
 
 // The technicals cards are reference material, not a daily read — the alerts job
@@ -25,6 +25,7 @@ export const Home = {
       alerts: null,
       alertSettings: null,
       smSchedule: null,
+      research: null,
       portfolio: { value: 0, currency: "AUD" },
       maxPositionPct: 5,
       fxRates: {},
@@ -127,6 +128,19 @@ export const Home = {
       if (!this.smSchedule) return null;
       return this.smSchedule.last_run || this.smSchedule.last_auto_run || null;
     },
+    // Terry import: dated by the newest PDF applied. He publishes weekly, so the
+    // same bands as the 13F.
+    terryAsOf() { return (this.research && this.research.last_import && this.research.last_import.as_of) || null; },
+    terryAge() {
+      if (!this.terryAsOf) return null;
+      const d = Math.floor((Date.now() - new Date(this.terryAsOf + "T00:00:00")) / 86400000);
+      return isNaN(d) ? null : d;
+    },
+    terryTone() {
+      if (this.terryAge == null) return "amber";
+      return this.terryAge <= 8 ? "green" : (this.terryAge <= 15 ? "amber" : "red");
+    },
+    researchPending() { return (this.research && this.research.pending) || 0; },
     smAge() {
       if (!this.smLastRun) return null;
       const d = Math.floor((Date.now() - new Date(this.smLastRun)) / 86400000);
@@ -142,7 +156,7 @@ export const Home = {
     // One parallel batch; each call may fail on its own and only blanks its own
     // tile. Nothing here fetches prices.
     const settle = (p) => p.catch(e => { console.error(e); return null; });
-    const [trades, perf, alerts, alertSettings, sm, portfolio, maxPct, fx] = await Promise.all([
+    const [trades, perf, alerts, alertSettings, sm, portfolio, maxPct, fx, research] = await Promise.all([
       settle(get("/api/trades")),
       settle(get(`/api/trades/performance?year=${new Date().getFullYear()}`)),
       settle(get(`/api/alerts/log?limit=${RECENT_ALERTS * 4}`)),
@@ -151,7 +165,9 @@ export const Home = {
       settle(get("/api/settings/portfolio")),
       settle(get("/api/settings/max-position-pct")),
       settle(get("/api/settings/fx-rates")),
+      settle(get("/api/research-import/info")),
     ]);
+    this.research = research;
     this.trades = trades;
     this.perf = perf;
     this.alerts = alerts || [];
@@ -185,7 +201,7 @@ export const Home = {
       return `${fmtDaysSince(r.sent_at)} · ${where}${r.kind ? ` · ${r.kind}` : ""}`;
     },
   },
-  setup() { return { fmtDaysSince, fmtDateTime }; },
+  setup() { return { fmtDate, fmtDaysSince, fmtDateTime }; },
   template: `
     <div>
       <div class="greeting">
@@ -303,6 +319,15 @@ export const Home = {
         <section class="card" aria-labelledby="h-fresh">
           <h2 id="h-fresh" style="margin-bottom: 6px">Data freshness</h2>
           <ul class="list">
+            <li class="list-row clickable" tabindex="0" @click="go('/research?tab=import')" @keyup.enter="go('/research?tab=import')">
+              <span class="icon-badge sm" :class="terryTone"><hz-icon name="download"></hz-icon></span>
+              <div class="list-main">
+                <p class="list-title">Terry import</p>
+                <p class="list-sub" v-if="terryAsOf">files of {{ fmtDate(terryAsOf) }}<template v-if="researchPending"> · {{ researchPending }} waiting for Confirm</template></p>
+                <p class="list-sub" v-else>no import yet — Research → Import</p>
+              </div>
+              <span class="status-pill sm" :class="terryTone">{{ terryAsOf ? fmtDaysSince(terryAsOf) : 'never' }}</span>
+            </li>
             <li class="list-row clickable" tabindex="0" @click="go('/smart-money')" @keyup.enter="go('/smart-money')">
               <span class="icon-badge sm" :class="smTone"><hz-icon name="people"></hz-icon></span>
               <div class="list-main">

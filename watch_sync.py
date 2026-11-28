@@ -7,6 +7,10 @@ removed by hand.
          the old TRADE/INVEST words count too), researched within
          `alert_research_max_months` (0 = no limit), and not already held.
 
+Research waiting for Confirm (confirmed = 0, written by the Terry import or
+the weekly Prefill, prefill_job.py) is ignored here and in research_state()
+until it's confirmed: nothing a job wrote acts before you've looked at it.
+
 Anything else that is active gets soft-deleted (active = 0) so its
 last_checked_bar watermark survives a quick drop-and-return (see the note on
 soft delete in CLAUDE.md). A row that comes back after more than
@@ -69,7 +73,7 @@ def sync():
         latest = {}
         for r in db.execute(
             "SELECT ticker, decision, COALESCE(date_researched, substr(updated_at, 1, 10)) AS d "
-            "FROM researched_stocks WHERE ticker IS NOT NULL "
+            "FROM researched_stocks WHERE ticker IS NOT NULL AND COALESCE(confirmed, 1) = 1 "
             "ORDER BY d, updated_at, id"
         ).fetchall():
             t = r["ticker"].strip().upper()
@@ -126,7 +130,8 @@ def research_state(db):
     out = {}
     for r in db.execute(
         "SELECT ticker, decision, COALESCE(date_researched, substr(updated_at, 1, 10)) AS d "
-        "FROM researched_stocks WHERE ticker IS NOT NULL ORDER BY d, updated_at, id"
+        "FROM researched_stocks WHERE ticker IS NOT NULL AND COALESCE(confirmed, 1) = 1 "
+        "ORDER BY d, updated_at, id"
     ).fetchall():
         t = r["ticker"].strip().upper()
         if t:

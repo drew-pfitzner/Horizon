@@ -61,11 +61,12 @@ cd Horizon
 - `/api/trades/import` — CSV preview/apply for the broker import
 - `/api/smart-money` — Guru + ticker search (queries smart_money.db), 13F update + weekly schedule
 - `/api/market-data` — Live indicator snapshot, S5FI rebuild, market-check auto-fill schedule
+- `/api/research-import` — Terry PDF preview/apply, Waiting-for-Confirm list + confirm, weekly Prefill schedule/run (step 8)
 - `/api/backtest/results` — the last `backtest.py run` (read-only; the page is `/#/backtest`, linked from Alerts)
 - `/api/valuation` — Equity multiple calculator (inputs: 5yr ROE, payout ratio, equity, shares; outputs: valuation + discount %)
 
 **Components** (Vue.js in `static/js/views/`)
-- Home, Market Check, Research, Valuation, Trades (+ TradeImport), Alerts, Smart Money, Settings
+- Home, Market Check, Research (+ ResearchImport), Valuation, Trades (+ TradeImport), Alerts, Smart Money, Settings
 - Each has forms + real-time preview; results stored to horizon.db
 
 **Database** (`db.py`)
@@ -96,14 +97,15 @@ the tab that owns it, and every card is a way through to that tab.
 - **Recent alerts**: the last 5 BUY/ADD/SELL from `/api/alerts/log` that were
   actually sent (`ok = 0` rows are dropped). Each row has an action pill
   (BUY green, ADD blue, SELL red, EXIT amber) and a provisional pill.
-- **Data freshness**: 13F age pill (green ≤8 days, amber ≤15, red after) plus
-  the weekly auto-update state.
+- **Data freshness**: Terry import (age of the newest PDF applied, from
+  `/api/research-import/info`, plus the Waiting-for-Confirm count; taps through
+  to Research → Import), 13F age pill (green ≤8 days, amber ≤15, red after —
+  Terry uses the same bands) plus the weekly auto-update state.
 - **Technicals**: rule cards, collapsed by default (`horizon.home.rulesOpen`).
 
 One parallel batch on mount; each call may fail on its own; no price fetches.
 Not built yet:
 - Today's actions with Done ticks, and the Account vs SPY chart (later steps).
-- Terry import freshness (step 8).
 
 ### Market Check
 - 6 indicators once per day → get YES/NO to trade + position size %
@@ -141,6 +143,8 @@ Not built yet:
   negative equity, median ROE > 50%, financial SIC); the seg overrides it.
   `init_db` maps the old words on every boot (TRADE/INVEST → Candidate,
   NO_ACTION/NULL → Written off), and `labels.is_candidate` still accepts them.
+- **Import tab** (`ResearchImport.js`, `?tab=import`): Terry's PDFs → Prefill →
+  Waiting for Confirm. See *Research automation* below.
 - Candidates feed the Alerts Buy list automatically (no watch button). The list's
   Price column is Value/Swing at the valuation's price; alerts re-decide it daily
   from the close.
@@ -206,8 +210,8 @@ docker compose down             # Stop
 - **Data paths:** All DB/config paths accept env vars (`HORIZON_DB_PATH`, `SMART_MONEY_DB_PATH`, `SMART_MONEY_DIR`) for flexibility between dev/Docker
 - **Docker context:** Build context is `Horizon/` itself; single `requirements.txt` installs both Horizon and smart_money deps
 - **Flask debug:** Set `FLASK_DEBUG=0` in Docker so auto-reloader doesn't kill background threads; defaults to `1` (true) locally
-- **Schedulers:** four daemon threads, all started in `app.py` behind the `WERKZEUG_RUN_MAIN` guard so the dev reloader doesn't double them — `alert_job` (daily signal check + before-close follow-up, on the NYSE calendar), `sm_job` (weekly 13F update), `market_data_job` (daily market-check fill), `update_job` (nightly app update). Each wakes at most hourly so a settings change lands without waiting out the full interval, and each catches up on boot if the box was off through its slot
-- **Alerts watch lists are derived** (`watch_sync.sync()`, run on every list read, check and "Signal now"): open trades → Held (kind from strategy), latest research per ticker labelled Candidate → Buy, skipping research older than `alert_research_max_months` (default 6, 0 = no limit; set on the Alerts tab). Nothing is added/removed by hand. Dropped tickers are soft-deleted; one that returns after more than 7 days has its watermark cleared so it re-arms instead of pushing an old catch-up signal.
+- **Schedulers:** five daemon threads, all started in `app.py` behind the `WERKZEUG_RUN_MAIN` guard so the dev reloader doesn't double them — `alert_job` (daily signal check + before-close follow-up, on the NYSE calendar), `sm_job` (weekly 13F update), `market_data_job` (daily market-check fill), `prefill_job` (weekly research Prefill), `update_job` (nightly app update). Each wakes at most hourly so a settings change lands without waiting out the full interval, and each catches up on boot if the box was off through its slot
+- **Alerts watch lists are derived** (`watch_sync.sync()`, run on every list read, check and "Signal now"): open trades → Held (kind from strategy), latest *confirmed* research per ticker labelled Candidate → Buy (rows with `confirmed = 0` are ignored here and in `research_state()`), skipping research older than `alert_research_max_months` (default 6, 0 = no limit; set on the Alerts tab). Nothing is added/removed by hand. Dropped tickers are soft-deleted; one that returns after more than 7 days has its watermark cleared so it re-arms instead of pushing an old catch-up signal.
 - **Alerts dedupe:** each watch carries a `last_checked_bar` watermark; a ticker with a NULL watermark is *armed* at the current bar and fires nothing (no stale back-fill). Removing a watch is therefore a **soft delete** (`active = 0`) — a hard delete dropped the watermark, so remove/re-add re-armed the ticker and swallowed the signal in progress. Re-adding revives the same row.
 - **Alerts catch-up window** (`alert_catchup_days`, default 2, set on the Alerts settings card): for boxes that aren't on 24/7. The boot run already evaluates every bar past the watermark, but unbounded that means a machine off for a month pushes a month-old edge. A signal more than N **US business days** older than the latest completed bar is logged as `stale` and skipped, and the watermark still advances so it never resurfaces. Weekends don't age a signal — a Friday close is one business day old on Monday, which is the case this exists for; market holidays do count (erring toward "too old" beats pushing something you can't act on). `0` = only the most recent completed bar. A catch-up push that isn't from the latest bar carries `· from Fri 11 Sep close` in the body so it can't be read as today's.
 - **Alert timing (spec §5, `alert_schedule.py`)**: Settings → Alert Notifications → **When** = Before close / After close / Auto (`alert_when`), **Offset** minutes from the close (`alert_offset_min`, default 15, 1–120), **Usually up by** (`alert_up_by`, device-local, default 07:00, Auto only). Every slot is the NYSE close in America/New_York ± offset, from `market_calendar.py`, so DST on both sides is zoneinfo's job. Auto picks *before* when close − offset on the device clock (`HORIZON_TZ`/`TZ`, else `/etc/localtime`'s IANA name — a bare `astimezone()` offset froze DST) is at or after up-by; in Sydney that's before the close Nov–Mar (close 08:00) and after it in winter (06:00). Until `alert_when` is saved, the legacy `alert_check_time` seeds it (< 16:00 → before). `GET /api/alerts/timing-preview` gives the next slot for unsaved values; Settings shows "Mon 30 Nov, 7:45 am Sydney (before close)" (`fmtNextAlert`).
@@ -481,7 +485,7 @@ hand also works, but the next CSV that touches that position will re-derive the
 columns the importer owns (entry/exit dates, prices, share count, fees) — notes,
 strategy and sector are never overwritten.
 
-**Tests**: `venv/bin/python -m unittest discover -s tests -t .` — 182 cases across
+**Tests**: `venv/bin/python -m unittest discover -s tests -t .` — 210 cases across
 the importer, the alert catch-up and sizing (`tests/test_sizing.py`: lot tier,
 Tiered fees, Account Summary NAV). The importer's cover re-imports, overlapping
 windows, both import orders, scale-ins, sell-outs, partial exits in both shapes,
@@ -502,6 +506,14 @@ minus, blank Position Size, open rows, file names, the AU→US date), the legacy
 set, the Value proxy, every simulator rule (BUY, ADD on Value under the cap, profit-only
 SELL, cash limit, lot tier, Swing stop, Value exit 70), Terry's replay, buy-and-hold,
 the metrics, near-Terry, the plateau rule both ways, and the results route.
+`tests/test_research_automation.py` (step 8, no network, PDF text inline) covers the
+Weekly Summary and ST/LT Current parsers (status, currency, ETF by industry or name,
+BF.B → BF-B), file kinds and dates, merge (Summary wins the same day, a newer Current
+outdates an old Summary), every plan action, the writer (new → waiting with a
+valuation, same-label re-run stays confirmed and refreshes the date in place, a
+changed label waits, veto/financial, failures write nothing), waiting rows kept off
+the Buy list, weekly targets, the busy lock and update_job, form save = Confirm,
+the schedule (defaults, first-boot baseline, missed slot, next slot) and every route.
 Test modules that touch the DB must sort
 after `test_ibkr_import.py` (it sets `HORIZON_DB_PATH` outright; the others
 `setdefault`). `tests/test_ui.py` (step 3)
@@ -611,8 +623,8 @@ changed (so a new dependency doesn't restart into an ImportError), then restart.
   `TZ` (compose sets `HORIZON_TZ=Australia/Sydney`, since the container clock is
   UTC), else the system zone, with a Sydney fallback in Docker. The old `auto_update_time` key
   was ET and is ignored. Settings → App Updates.
-- Never restarts over a running alert check, 13F update, S5FI rebuild or market
-  fill; it leaves the slot unstamped and retries on the next hourly wake.
+- Never restarts over a running alert check, 13F update, S5FI rebuild, market
+  fill or research Prefill (`prefill_job.is_running()`); it leaves the slot unstamped and retries on the next hourly wake.
 - Boot catch-up after a 2-minute settle if the slot passed while the box was off.
   `auto_update_last_check` is stamped *before* pulling, since a successful update
   kills the process; `auto_update_last_result` says what happened.
@@ -638,6 +650,53 @@ Pulls XBRL company facts → 10-item Fundamentals checklist + score, SM holding 
 **Unsupported:** IFRS / foreign 20-F filers (e.g. SAP) report under `ifrs-full`, not `us-gaap` — returns a clear "not supported" message. Foreign filers that file 10-K in us-gaap (CHKP, ACN, GRMN) work fine.
 
 **App integration (Prefill):** `research_cli.py` is also the shared engine behind the app's Prefill. `analyze()` returns a rich dict; `to_horizon_prefill()` maps it to Horizon form fields (checklist flags keyed by DB column name + `roe1..5`/`payout1..5` latest-first with payout as %). `routes/prefill.py` exposes `GET /api/prefill/<ticker>`. The **Prefill** button in the Research view fills the fundamentals checklist + Price<MOS and sets the label from Quality (leaves technicals/notes alone); the one in the Valuation view fills ROE/payout/equity/shares/price. Both show a banner with verdict + financial/veto warnings. Network-bound (SEC + Yahoo), so it's an explicit button click, not on-blur. Payout is emitted as % (form divides by 100 before the API), and non-dividend years are 0 (not omitted) so the 5-yr median isn't skewed.
+
+## Research automation (`terry_import.py`, `prefill_job.py`, spec §1/§8, step 8)
+
+**Terry PDF import** (Research → Import, `routes/research_import.py`). Choose or drop
+PDFs; `POST /preview` (multipart) parses and plans, writing nothing; the sticky bar's
+**Apply** sends the plan's tickers to `POST /apply`, which starts `prefill_job` and
+stamps `terry_last_import` (`as_of` = newest file date, which Home shows).
+- Read: **Weekly Summary** (`Watch (Trade) CMI CUMMINS INC. $414.93 …`, the Status /
+  List cell kept as `terry_status`) and **ST/LT Current** (`backtest.OPEN_RE`, one row
+  per lot → `Open (LT+ST)`). Date = the file name's `YYYYMMDD`, else the text's own.
+- Skipped, with a reason: Past History (closed trades), image-only files (To_Buy /
+  Bought / Sold: no text layer), non-USD (NAB), ETFs (`ETF:`/`EFT:` industry, or a
+  `iShares:…`/`;ETF` name for rows whose industry is `#FIELD!`).
+- Symbols: `.` → `-` plus `backtest.SYMBOL_ALIASES` (BF.B → BF-B, BRK → BRK-B).
+- Merge: one entry per ticker; the Weekly Summary's word wins the same day, a newer
+  Current file outdates an older Summary's.
+- Plan per ticker: **new** (no research) and **refresh** (latest is Written off: §1
+  re-research on reappearing) are Prefilled; **keep** = already a Candidate (the
+  weekly job keeps it fresh) or already waiting; **skip** as above.
+
+**One writer, `prefill_job.prefill_one`.** Runs the Prefill engine
+(`research_cli.to_horizon_prefill(analyze())`; `prefill_job.fetch` is the seam tests
+stub) and updates the ticker's *latest* research row in place, or inserts one: the 10
+fundamentals + `price_below_mos`, score, Quality label, `date_researched` = today,
+`prefilled_at`, Terry's status/date on an import. Technicals, notes and other checks
+are left alone, as the Prefill button leaves them. A valuation is saved from the
+Prefill inputs (payout % ÷ 100 → `routes.valuation.calculate`) and linked as
+`latest_valuation_id`, so Value/Swing has a MOS. A failed Prefill (network, not in
+SEC's index, IFRS) writes nothing.
+
+**Waiting for Confirm** (`researched_stocks.confirmed`, default 1). A job-written row
+that is new or whose label changed gets `confirmed = 0`; a re-run landing on the same
+label keeps its state. Unconfirmed rows are ignored by `watch_sync.sync()` (Buy list)
+and `research_state()` (label None, so no EXIT; the valuation's MOS still reads). They
+show as **Waiting** in the Research list and on the Import tab, whose bar does
+**Confirm all** (`POST /confirm {ids}`); saving the row from the edit form (its own
+Confirm) sets `confirmed = 1` too.
+
+**Weekly Prefill** (`prefill_job`, the fifth scheduler). Targets = open holdings +
+confirmed latest Candidates (`weekly_targets()`); Written-off stocks only come back
+via an import or a hand Prefill. Sat 08:00 US/Eastern by default
+(`prefill_day`/`prefill_time`), **on by default** (`prefill_auto_enabled`); the first
+boot stamps `prefill_last_auto_run` as a baseline instead of firing. Hourly wake, boot
+catch-up of a missed slot, 0.5s between tickers, single-flight lock,
+`prefill_last_run = {at, reason, ok, failed}`. Settings → Weekly Research Prefill
+(day, time, toggle, **Run now** → `POST /run`). Its results land on Research →
+Import like an import's.
 
 ## Backtest (`backtest.py`, spec §7, step 6)
 

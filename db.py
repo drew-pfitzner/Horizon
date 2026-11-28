@@ -274,6 +274,15 @@ def init_db():
         # importer adopts such a row rather than duplicating it.
         _add_column_if_missing(db, "trades", "import_key", "TEXT")
 
+        # Spec §8: rows written by a job (Terry import, weekly Prefill) whose
+        # label is new or changed wait for Confirm (confirmed = 0) and are
+        # ignored by the Buy list and the decision layer until then. Every
+        # existing and hand-saved row counts as confirmed.
+        _add_column_if_missing(db, "researched_stocks", "confirmed", "INTEGER DEFAULT 1")
+        _add_column_if_missing(db, "researched_stocks", "terry_status", "TEXT")
+        _add_column_if_missing(db, "researched_stocks", "terry_as_of", "TEXT")
+        _add_column_if_missing(db, "researched_stocks", "prefilled_at", "TEXT")
+
         # Spec §1: the Research decision is the Quality label. The old words map
         # across (TRADE/INVEST → Candidate, NO_ACTION → Written off), so the Buy
         # list is the same the moment after the migration as the moment before.

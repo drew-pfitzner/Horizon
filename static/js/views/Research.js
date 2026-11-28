@@ -1,3 +1,4 @@
+import { ResearchImport } from "./ResearchImport.js";
 import { get, post, put, del, isoToday, fmtDate, daysSince, fmtDaysSince, decisionClass, decisionText, assessmentClass, statusClass, fmtPct, fmtMoney, sortRows, toggleSortState } from "../utils.js";
 
 const FUND_FIELDS = [
@@ -23,8 +24,10 @@ const QUALITY_MIN = 7;
 
 export const Research = {
   props: ["id"],
+  components: { ResearchImport },
   data() {
     return {
+      tab: "list",    // 'list' | 'import' (list mode only)
       list: [],
       form: this._emptyForm(),
       mode: "list",   // 'list' | 'edit' | 'new'
@@ -62,6 +65,8 @@ export const Research = {
       });
     },
     sortedList() { return sortRows(this.listWithMeta, this.listSort.key, this.listSort.dir); },
+    // Rows a job wrote (Terry import, weekly Prefill) that wait for Confirm.
+    pendingCount() { return this.list.filter(r => r.confirmed === 0).length; },
     // Days since the ticker currently open in the form was last researched.
     formDaysSince() { return daysSince(this.form.date_researched); },
     sortedHolders() {
@@ -131,6 +136,15 @@ export const Research = {
        "liquidity_ok", "tech_rsi_ok", "tech_sto_ok", "tech_cross_ok",
        "price_below_mos"].forEach(k => base[k] = false);
       return base;
+    },
+    setTab(t) {
+      this.tab = t;
+      this.$router.replace({ query: t === "import" ? { tab: "import" } : {} });
+    },
+    async openPending(r) {
+      await this.loadList();
+      const row = this.list.find(x => x.id === r.id);
+      if (row) this.editForm(row);
     },
     async loadList() {
       try { this.list = await get("/api/research"); } catch (e) { console.error(e); }
@@ -448,6 +462,8 @@ export const Research = {
       if (row) this.editForm(row);
     } else if (this.$route.query.ticker) {
       this.openTicker(this.$route.query.ticker);
+    } else if (this.$route.query.tab === "import") {
+      this.tab = "import";
     }
   },
   template: `
@@ -456,7 +472,18 @@ export const Research = {
         <div class="toolbar">
           <h1 style="margin: 0;">Research</h1>
           <div class="spacer"></div>
-          <button class="btn-primary" @click="openPicker">+ New Research</button>
+          <button class="btn-primary" @click="openPicker" v-if="tab === 'list'">+ New Research</button>
+        </div>
+        <div class="subtabs">
+          <button :class="{ active: tab === 'list' }" @click="setTab('list')">Research</button>
+          <button :class="{ active: tab === 'import' }" @click="setTab('import')">Import<template v-if="pendingCount"> · {{ pendingCount }}</template></button>
+        </div>
+        <research-import v-if="tab === 'import'" @changed="loadList" @open="openPending"></research-import>
+        <template v-else>
+        <div class="callout" v-if="pendingCount" style="margin-bottom: 12px">
+          <hz-icon name="clock" small></hz-icon>
+          {{ pendingCount }} waiting for Confirm — they don't feed the alerts until confirmed.
+          <a href="#" @click.prevent="setTab('import')">Review</a>
         </div>
         <div class="card" v-if="list.length">
           <div class="table-wrap"><table class="table">
@@ -477,7 +504,8 @@ export const Research = {
                 <td>{{ fmtDate(r.date_researched) }}</td>
                 <td :class="staleClass(r.days_since)">{{ fmtDaysSince(r.date_researched) }}</td>
                 <td><span class="score-pill">{{ r.fundamentals_score }}/10</span></td>
-                <td><span :class="decisionClass(r.decision)">{{ decisionText(r.decision) }}</span></td>
+                <td><span :class="decisionClass(r.decision)">{{ decisionText(r.decision) }}</span>
+                    <span class="status-pill sm amber" v-if="r.confirmed === 0" title="Written by a job; open it and Confirm">Waiting</span></td>
                 <td>
                   <span :class="signalClass(r.signal)" v-if="r.signal"
                         :title="'At the valuation price · ' + (r.valuation_assessment || '—')">{{ r.signal }}</span>
@@ -490,7 +518,8 @@ export const Research = {
             </tbody>
           </table></div>
         </div>
-        <div class="empty" v-else>No research yet. Click "New Research" to start.</div>
+        <div class="empty" v-else>No research yet. Click "New Research" to start, or import Terry's PDFs.</div>
+        </template>
       </div>
 
       <div v-else>

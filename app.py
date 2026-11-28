@@ -16,6 +16,7 @@ from routes.prefill import bp as prefill_bp
 from routes.alerts import bp as alerts_bp
 from routes.market_data import bp as market_data_bp
 from routes.backtest import bp as backtest_bp
+from routes.research_import import bp as research_import_bp
 
 
 def create_app():
@@ -34,6 +35,7 @@ def create_app():
     app.register_blueprint(alerts_bp, url_prefix="/api/alerts")
     app.register_blueprint(market_data_bp, url_prefix="/api/market-data")
     app.register_blueprint(backtest_bp, url_prefix="/api/backtest")
+    app.register_blueprint(research_import_bp, url_prefix="/api/research-import")
 
     # Home Screen web app manifest. Served from the root (not /static) so its
     # scope covers the whole app, with the registered media type.
@@ -65,6 +67,8 @@ if __name__ == "__main__":
         alert_job.start_scheduler()
         sm_job.start_scheduler()            # weekly 13F refresh
         market_data_job.start_scheduler()   # daily market-check auto-fill
+        import prefill_job
+        prefill_job.start_scheduler()       # weekly research Prefill (spec §8)
         import update_job
         update_job.start_scheduler()        # nightly pull + restart
     app.run(host="0.0.0.0", port=PORT, debug=debug, use_reloader=debug)

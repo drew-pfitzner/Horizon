@@ -9,7 +9,8 @@ and restarts, exactly as the button does (routes.system.pull_and_restart).
     UTC, so the container takes its zone from HORIZON_TZ (compose sets it)
     and falls back to Australia/Sydney if that isn't set yet.
   * Never restarts over work in flight: if an alert check, 13F update, S5FI
-    rebuild or market-check fill is running, it waits for the next hourly wake.
+    rebuild, market-check fill or research Prefill is running, it waits for the
+    next hourly wake.
   * Boot catch-up: a box that was off through the slot checks when it next
     comes up (after a short settle delay).
   * A dirty working tree or a non-fast-forward pull is reported, not forced.
@@ -103,12 +104,15 @@ def _busy():
     import alert_job
     import sm_job
     import market_data_job
+    import prefill_job
     if alert_job.is_running():
         return "alert check"
     if sm_job.is_running():
         return "smart money update"
     if market_data_job.is_running() or market_data_job._fill_lock.locked():
         return "market data fetch"
+    if prefill_job.is_running():
+        return "research Prefill"
     return None
 
 
