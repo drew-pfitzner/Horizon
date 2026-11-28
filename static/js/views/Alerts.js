@@ -7,15 +7,14 @@ function readOpen() {
   try { return localStorage.getItem(NOW_OPEN_KEY) === "1"; } catch (e) { return false; }
 }
 
-// Signal threshold fields, grouped to mirror the TradingView "Horizon Signal" inputs.
+// Signal threshold fields (spec §3/§4), grouped to mirror the Pine inputs.
 const SIGNAL_GROUPS = [
   { title: "RSI", fields: [
     ["rsi_length", "RSI length"],
-    ["buy_rsi_trade", "Buy: RSI max (Trade)"],
-    ["buy_rsi_invest", "Buy: RSI max (Invest)"],
-    ["rsi_rising_bars", "Buy: RSI rising bars"],
-    ["sell_rsi_trade", "Sell: RSI min (Trade)"],
-    ["sell_rsi_invest", "Sell: RSI min (Invest)"],
+    ["buy_rsi_arm", "Buy: armed below RSI"],
+    ["arm_window", "Buy: armed window (bars)"],
+    ["sell_rsi", "Sell: RSI min"],
+    ["sell_rsi_high", "Sell: RSI min (HIGH risk)"],
   ] },
   { title: "Stochastic", fields: [
     ["stoch_k_length", "Stoch %K length"],
@@ -26,6 +25,7 @@ const SIGNAL_GROUPS = [
   ] },
   { title: "Volume", fields: [
     ["vol_ma_length", "Volume MA length"],
+    ["vol_tolerance_pct", "Buy: volume ≥ % of MA"],
   ] },
 ];
 
@@ -169,12 +169,13 @@ export const Alerts = {
       if (d === "missed") return "never sent";
       // Past the catch-up window — the next check won't push it either.
       if (d === "stale") return "too old to push";
+      if (d === "none") return "nothing to send";
       return "next check";
     },
     deliveryClass(d) {
       if (d === "sent") return "text-muted";
       if (d === "missed") return "text-red";
-      if (d === "stale") return "text-muted";
+      if (d === "stale" || d === "none") return "text-muted";
       return "text-green";
     },
 
@@ -221,6 +222,7 @@ export const Alerts = {
     nowSubtitle(r) {
       if (r.error) return "couldn’t load prices";
       if (!r.last_signal) return "no signal in 2y";
+      if (r.last_signal.note) return `${fmtDaysSince(r.last_signal.date)} · ${r.last_signal.note}`;
       return `${fmtDaysSince(r.last_signal.date)} · ${this.deliveryLabel(r.last_signal.delivery)}`;
     },
     nowSubtitleClass(r) {
@@ -233,6 +235,10 @@ export const Alerts = {
     },
 
     fx(v, digits = 1) { return v == null ? "—" : Number(v).toFixed(digits); },
+    labelText(r) {
+      const q = { CANDIDATE: "Candidate", WRITTEN_OFF: "Written off" }[r.label] || "not researched";
+      return r.price_label ? `${q} · ${r.price_label}` : q;
+    },
     kindBadge(kind) { return kind === "Invest" ? "blue" : "green"; },
     // BUY green, ADD blue, SELL red, EXIT amber — same mapping as Home (ui.js).
     actionBadge(a) { const t = actionTone(a); return t === "amber" ? "orange" : t; },
@@ -256,7 +262,7 @@ export const Alerts = {
       <div class="card">
         <div class="card-head">
           <h3>Buy</h3>
-          <span class="text-muted">TRADE / INVEST research · watching for BUY</span>
+          <span class="text-muted">Candidates · watching for BUY</span>
         </div>
         <table v-if="buy.length" class="table">
           <thead><tr><th>Ticker</th><th>Kind</th><th class="num">Researched</th></tr></thead>
@@ -268,7 +274,7 @@ export const Alerts = {
             </tr>
           </tbody>
         </table>
-        <p v-else class="empty">Nothing to watch. Research a ticker with a TRADE or INVEST decision and it appears here.</p>
+        <p v-else class="empty">Nothing to watch. Label a ticker a Candidate in Research and it appears here.</p>
 
         <div class="max-age-row">
           <label>Skip research older than</label>
@@ -291,7 +297,7 @@ export const Alerts = {
       <div class="card">
         <div class="card-head">
           <h3>Held</h3>
-          <span class="text-muted">open trades · watching to ADD or SELL</span>
+          <span class="text-muted">open trades · ADD on Value, SELL in profit, EXIT if written off</span>
         </div>
         <table v-if="held.length" class="table">
           <thead><tr><th>Ticker</th><th>Kind</th></tr></thead>
@@ -323,7 +329,7 @@ export const Alerts = {
               <input type="number" v-model.number="signal[f[0]]">
             </div>
             <label v-if="g.title === 'Volume'" class="check-inline">
-              <input type="checkbox" v-model="signal.use_vol_filter"> Buy: require volume &gt; MA
+              <input type="checkbox" v-model="signal.use_vol_filter"> Buy: use the volume filter
             </label>
           </div>
         </div>
@@ -333,7 +339,8 @@ export const Alerts = {
           </button>
           <button class="btn-ghost" @click="resetSignal">Reset to TradingView defaults</button>
         </div>
-        <p class="text-muted sig-note">RSI rising bars: 0 = off, 1 = today &gt; yesterday, 2+ = N consecutive up-bars.
+        <p class="text-muted sig-note">Buy: RSI closed under the armed level within the window, RSI up on yesterday,
+          %D under its max with %K above. Sell: RSI over its min and turning down, %D over its min with %K below.
           These apply to every watched ticker on the next check.</p>
       </template>
     </div>
@@ -420,6 +427,7 @@ export const Alerts = {
         <template v-if="detail.kind === 'now'">
           <dl class="detail-list">
             <div><dt>List</dt><dd>{{ detail.row.bucket }}</dd></div>
+            <div><dt>Label</dt><dd>{{ labelText(detail.row) }}</dd></div>
             <div><dt>Bar</dt><dd>{{ detail.row.bar_date || '—' }}</dd></div>
             <div><dt>Price</dt><dd class="num">{{ fx(detail.row.close, 2) }}</dd></div>
             <div><dt>RSI</dt><dd class="num">{{ fx(detail.row.rsi) }}</dd></div>
@@ -428,13 +436,15 @@ export const Alerts = {
             <div><dt>Signal now</dt>
               <dd>
                 <span v-if="detail.row.action" class="badge" :class="actionBadge(detail.row.action)">{{ detail.row.action }}</span>
+                <span v-else-if="detail.row.signal" class="text-muted">{{ detail.row.signal }} edge · {{ detail.row.note }}</span>
                 <span v-else class="text-muted">none</span>
               </dd>
             </div>
             <div><dt>Last signal</dt>
               <dd>
                 <template v-if="detail.row.last_signal">
-                  <span class="badge" :class="actionBadge(detail.row.last_signal.action)">{{ detail.row.last_signal.action }}</span>
+                  <span class="badge" :class="actionBadge(detail.row.last_signal.action || detail.row.last_signal.direction)">{{ detail.row.last_signal.action || detail.row.last_signal.direction }}</span>
+                  <span v-if="detail.row.last_signal.note" class="text-muted"> {{ detail.row.last_signal.note }} ·</span>
                   <span class="text-muted"> {{ detail.row.last_signal.date }} · {{ fmtDaysSince(detail.row.last_signal.date) }} · </span>
                   <span :class="deliveryClass(detail.row.last_signal.delivery)">{{ deliveryLabel(detail.row.last_signal.delivery) }}</span>
                 </template>

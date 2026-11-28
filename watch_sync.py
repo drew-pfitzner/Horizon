@@ -3,9 +3,9 @@ removed by hand.
 
   HELD — every ticker with an open trade (no exit_date). Kind follows the
          trade's strategy (INVEST → Invest, else Trade).
-  BUY  — every ticker whose *latest* research decision is TRADE or INVEST,
-         researched within `alert_research_max_months` (0 = no limit), and not
-         already held. Kind follows the decision.
+  BUY  — every ticker whose *latest* research label is Candidate (labels.py;
+         the old TRADE/INVEST words count too), researched within
+         `alert_research_max_months` (0 = no limit), and not already held.
 
 Anything else that is active gets soft-deleted (active = 0) so its
 last_checked_bar watermark survives a quick drop-and-return (see the note on
@@ -19,6 +19,7 @@ a closed trade or a changed decision is reflected without any other hook.
 from datetime import date, datetime, timedelta
 
 from db import get_db, get_setting
+import labels
 
 DEFAULT_MAX_MONTHS = 6
 REVIVE_GRACE_DAYS = 7
@@ -64,7 +65,7 @@ def sync():
             if t:
                 held[t] = _kind(r["strategy"])
 
-        # Latest research row per ticker → BUY if TRADE/INVEST and fresh enough.
+        # Latest research row per ticker → BUY if a Candidate and fresh enough.
         latest = {}
         for r in db.execute(
             "SELECT ticker, decision, COALESCE(date_researched, substr(updated_at, 1, 10)) AS d "
@@ -77,7 +78,7 @@ def sync():
 
         buy, stale = {}, []
         for t, (decision, d) in sorted(latest.items()):
-            if (decision or "").upper() not in ("TRADE", "INVEST") or t in held:
+            if not labels.is_candidate(decision) or t in held:
                 continue
             if cutoff and (not d or d < cutoff):
                 stale.append({"ticker": t, "kind": _kind(decision), "date_researched": d})
@@ -115,3 +116,26 @@ def sync():
 
     return {"max_months": months, "cutoff": cutoff, "stale": stale,
             "research_dates": {t: latest[t][1] for t in buy}}
+
+
+def research_state(db):
+    """What the decision layer needs per ticker, from the latest research and
+    the latest valuation: {ticker: {"label": CANDIDATE | WRITTEN_OFF | None,
+    "mos": margin-of-safety value per share or None}}. A ticker with no
+    research has label None (never researched is not "failed Quality")."""
+    out = {}
+    for r in db.execute(
+        "SELECT ticker, decision, COALESCE(date_researched, substr(updated_at, 1, 10)) AS d "
+        "FROM researched_stocks WHERE ticker IS NOT NULL ORDER BY d, updated_at, id"
+    ).fetchall():
+        t = r["ticker"].strip().upper()
+        if t:
+            out.setdefault(t, {"label": None, "mos": None})["label"] = labels.normalise(r["decision"])
+    for r in db.execute(
+        "SELECT ticker, valuation_mos FROM valuations WHERE ticker IS NOT NULL "
+        "AND valuation_mos IS NOT NULL ORDER BY COALESCE(valuation_date, created_at), id"
+    ).fetchall():
+        t = r["ticker"].strip().upper()
+        if t:
+            out.setdefault(t, {"label": None, "mos": None})["mos"] = r["valuation_mos"]
+    return out

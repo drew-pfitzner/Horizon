@@ -1,6 +1,7 @@
 from datetime import datetime, date
 from flask import Blueprint, request, jsonify
 from db import get_db
+import labels
 
 bp = Blueprint("research", __name__)
 
@@ -33,7 +34,7 @@ def _payload_to_args(p, ticker_required=True):
         "company_name": p.get("company_name") or "",
         "date_researched": p.get("date_researched") or date.today().isoformat(),
         "fundamentals_score": fund_score,
-        "decision": p.get("decision") or "NO_ACTION",
+        "decision": labels.normalise(p.get("decision")),
         "notes": p.get("notes") or "",
         **flags,
     }, None
@@ -43,7 +44,7 @@ def _payload_to_args(p, ticker_required=True):
 def list_research():
     with get_db() as db:
         rows = db.execute("""
-            SELECT r.*, v.assessment as valuation_assessment, v.current_price, v.valuation_median
+            SELECT r.*, v.assessment as valuation_assessment, v.current_price, v.valuation_median, v.valuation_mos
             FROM researched_stocks r
             LEFT JOIN valuations v ON v.id = r.latest_valuation_id
             ORDER BY r.updated_at DESC, r.id DESC
@@ -55,7 +56,7 @@ def list_research():
 def get_one(rid):
     with get_db() as db:
         row = db.execute("""
-            SELECT r.*, v.assessment as valuation_assessment, v.current_price, v.valuation_median
+            SELECT r.*, v.assessment as valuation_assessment, v.current_price, v.valuation_median, v.valuation_mos
             FROM researched_stocks r
             LEFT JOIN valuations v ON v.id = r.latest_valuation_id
             WHERE r.id = ?

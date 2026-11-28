@@ -20,13 +20,6 @@ from urllib.error import URLError, HTTPError
 from db import get_setting
 
 
-def action_for(bucket, signal_dir):
-    """Map (bucket, raw signal direction) to the user-facing action word."""
-    if bucket == "HELD" and signal_dir == "BUY":
-        return "ADD"
-    return signal_dir  # BUY (buy list) or SELL
-
-
 def _ascii_header(s):
     """Make a header value safe for latin-1 transport (drop non-latin-1)."""
     return s.encode("ascii", "replace").decode("ascii")

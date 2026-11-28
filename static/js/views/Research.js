@@ -1,4 +1,4 @@
-import { get, post, put, del, isoToday, fmtDate, daysSince, fmtDaysSince, decisionClass, assessmentClass, statusClass, fmtPct, fmtMoney, sortRows, toggleSortState } from "../utils.js";
+import { get, post, put, del, isoToday, fmtDate, daysSince, fmtDaysSince, decisionClass, decisionText, assessmentClass, statusClass, fmtPct, fmtMoney, sortRows, toggleSortState } from "../utils.js";
 
 const FUND_FIELDS = [
   ["f_roa", "ROA > 8%"],
@@ -13,11 +13,13 @@ const FUND_FIELDS = [
   ["f_debt_equity", "Debt to Equity < 0.4"],
 ];
 
+// Spec §1 Quality label. Prefill sets it (7 of 10 and no veto → Candidate);
+// the seg overrides it.
 const DECISIONS = [
-  { value: "NO_ACTION", label: "No action" },
-  { value: "TRADE", label: "Trade" },
-  { value: "INVEST", label: "Invest" },
+  { value: "CANDIDATE", label: "Candidate" },
+  { value: "WRITTEN_OFF", label: "Written off" },
 ];
+const QUALITY_MIN = 7;
 
 export const Research = {
   props: ["id"],
@@ -44,18 +46,18 @@ export const Research = {
   },
   computed: {
     fundFields() { return FUND_FIELDS; },
-    // Decorate each row with days_since and the trade/invest signal so both can
-    // be shown and sorted on. signal_rank orders INVEST → TRADE → none ascending,
-    // so the column's first click gives the useful order.
+    // Decorate each row with days_since and Value/Swing (price at the last
+    // valuation vs its MOS; the alerts use the live close). signal_rank orders
+    // Value → Swing → none, so the column's first click gives the useful order.
     listWithMeta() {
       return this.list.map(r => {
-        const canTrade = !!(r.f_roe && r.f_npm && r.sm_holding_5pct);
-        const canInvest = canTrade && !!r.price_below_mos;
+        const hasVal = r.valuation_mos != null && r.valuation_mos > 0 && r.current_price != null;
+        const value = hasVal ? (r.current_price <= r.valuation_mos ? "Value" : "Swing") : null;
         return {
           ...r,
           days_since: daysSince(r.date_researched),
-          signal: canInvest ? "CAN INVEST" : (canTrade ? "CAN TRADE" : null),
-          signal_rank: canInvest ? 0 : (canTrade ? 1 : 2),
+          signal: value,
+          signal_rank: value === "Value" ? 0 : (value === "Swing" ? 1 : 2),
         };
       });
     },
@@ -78,51 +80,42 @@ export const Research = {
     // Map the CLI verdict string to a compact result pill (badge color + label).
     prefillBadge() {
       const v = (this.prefillInfo && this.prefillInfo.verdict) || "";
-      if (v.startsWith("CAN TRADE")) return { label: "Can Trade", color: "green" };
-      if (v.startsWith("CAN INVEST")) return { label: "Can Invest", color: "green" };
-      if (v.startsWith("SKIP")) return { label: "Financial", color: "yellow" };
-      if (v.startsWith("VETOED")) return { label: "Valuation N/A", color: "red" };
-      return { label: "No Action", color: "yellow" };
+      if (v.startsWith("SKIP")) return { label: "Financial · Written off", color: "red" };
+      if (v.startsWith("VETOED")) return { label: "Vetoed · Written off", color: "red" };
+      if (this.prefillInfo && this.prefillInfo.label === "CANDIDATE") return { label: "Candidate", color: "green" };
+      return { label: "Written off", color: "red" };
     },
-    criticalCriteria() {
-      const can_trade = this.form.f_roe && this.form.f_npm && this.form.sm_holding_5pct;
-      return {
-        roe_strong: !!this.form.f_roe,
-        npm_positive: !!this.form.f_npm,
-        sm_present: !!this.form.sm_holding_5pct,
-        price_below_mos: !!this.form.price_below_mos,
-        can_trade,
-        can_invest: can_trade && !!this.form.price_below_mos,
-      };
+    // Spec §1 Quality: at least 7 of 10 fundamentals and no veto (the veto
+    // and financial-sector skip are only known after a Prefill).
+    quality() {
+      const p = this.prefillInfo;
+      const veto = p && (p.financial ? `Financial sector (${p.sic_desc || "SIC 6000–6799"})`
+                                     : (p.veto ? (p.veto_reason || "vetoed") : null));
+      const pass = !veto && this.fundamentalsScore >= QUALITY_MIN;
+      return { pass, veto, label: pass ? "CANDIDATE" : "WRITTEN_OFF" };
     },
-    critRows() {
-      const c = this.criticalCriteria;
-      return [
-        { label: "ROE > 12%", pass: c.roe_strong, kind: "TRADE" },
-        { label: "Net Profit Margin > 0%", pass: c.npm_positive, kind: "TRADE" },
-        { label: "SM Holding > 2%", pass: c.sm_present, kind: "TRADE" },
-        { label: "Price < Margin of Safety", pass: c.price_below_mos, kind: "INVEST" },
-      ];
+    // Value / Swing from the valuation's price against its MOS. The alerts
+    // re-decide this every day from the close.
+    priceLabel() {
+      const v = this.valuation;
+      if (!v || v.valuation_mos == null || !(v.valuation_mos > 0) || v.current_price == null) return null;
+      return v.current_price <= v.valuation_mos ? "Value" : "Swing";
     },
     decisions() { return DECISIONS; },
-    decisionLabel() {
-      const d = DECISIONS.find(x => x.value === (this.form.decision || "NO_ACTION"));
-      return d ? d.label : "No action";
-    },
-    decisionTone() {
-      return { TRADE: "blue", INVEST: "green" }[this.form.decision] || "grey";
-    },
+    decisionLabel() { return decisionText(this.form.decision); },
+    decisionTone() { return this.form.decision === "CANDIDATE" ? "green" : "red"; },
+    overridden() { return this.form.decision !== this.quality.label; },
     // The verdict on the sticky bar: what the checklist says, in words.
     verdict() {
-      const c = this.criticalCriteria;
+      const q = this.quality;
       const v = this.valuation;
       const val = v && v.valuation_mos != null
         ? ` · price ${fmtMoney(v.current_price)} vs MOS ${fmtMoney(v.valuation_mos)}` : "";
-      const feed = ["TRADE", "INVEST"].includes(this.form.decision) ? " · joins the Buy list" : "";
-      const sub = `${this.fundamentalsScore}/10${val}${feed}`;
-      if (c.can_invest) return { tone: "green", icon: "shield", title: "CAN INVEST", sub };
-      if (c.can_trade) return { tone: "green", icon: "check", title: "CAN TRADE", sub };
-      return { tone: "red", icon: "x", title: "NOT READY", sub };
+      const pl = this.priceLabel ? ` · ${this.priceLabel}` : "";
+      const feed = this.form.decision === "CANDIDATE" ? " · joins the Buy list" : "";
+      const sub = `${this.fundamentalsScore}/10${q.veto ? " · " + q.veto : ""}${val}${pl}${feed}`;
+      if (q.pass) return { tone: "green", icon: "check", title: "CANDIDATE", sub };
+      return { tone: "red", icon: "x", title: "WRITTEN OFF", sub };
     },
   },
   methods: {
@@ -130,7 +123,7 @@ export const Research = {
       const base = {
         id: null, ticker: "", company_name: "",
         date_researched: isoToday(),
-        decision: "NO_ACTION",
+        decision: "WRITTEN_OFF",
         notes: "",
       };
       [...FUND_FIELDS.map(x => x[0]),
@@ -169,12 +162,13 @@ export const Research = {
       }
     },
     sortList(col) { toggleSortState(this.listSort, col); },
-    // Badge colour for the list's Signal column: invest is the stronger call.
+    // Badge colour for the list's Value/Swing column: Value is where adds happen.
     signalClass(s) {
-      if (s === "CAN INVEST") return "badge green";
-      if (s === "CAN TRADE") return "badge blue";
+      if (s === "Value") return "badge green";
+      if (s === "Swing") return "badge blue";
       return "badge";
     },
+    decisionText,
     setDateToday() { this.form.date_researched = isoToday(); },
     // Colour the "Last Reviewed" cell/hint: muted when fresh, amber past ~90
     // days, red past ~180 — a nudge that the figures likely need another look.
@@ -260,8 +254,9 @@ export const Research = {
         if (force || !this.form.company_name) this.form.company_name = data.company_name || this.form.company_name;
       } catch (e) { console.error(e); }
     },
-    // Full SEC/EDGAR prefill: fills the objective checklist flags + company name.
-    // Leaves technicals, notes and decision alone (those are your judgement).
+    // Full SEC/EDGAR prefill: fills the objective checklist flags + company name,
+    // and sets the label (Candidate / Written off) from Quality. Leaves
+    // technicals and notes alone; the label seg can still override.
     async prefillResearch() {
       const t = (this.form.ticker || "").trim().toUpperCase();
       if (!t) return;
@@ -283,6 +278,7 @@ export const Research = {
           if (d.flags && k in d.flags) this.form[k] = !!d.flags[k];
         }
         this.prefillInfo = d;
+        if (d.label) this.form.decision = d.label;
         await this.previewFromPrefill(d);
       } catch (e) {
         this.prefillError = e.message;
@@ -470,8 +466,8 @@ export const Research = {
                 <sort-th col="date_researched" :sort="listSort" @sort="sortList">Date</sort-th>
                 <sort-th col="days_since" :sort="listSort" @sort="sortList" :num="true">Last Reviewed</sort-th>
                 <sort-th col="fundamentals_score" :sort="listSort" @sort="sortList">Score</sort-th>
-                <sort-th col="decision" :sort="listSort" @sort="sortList">Decision</sort-th>
-                <sort-th col="signal_rank" :sort="listSort" @sort="sortList">Signal</sort-th>
+                <sort-th col="decision" :sort="listSort" @sort="sortList">Label</sort-th>
+                <sort-th col="signal_rank" :sort="listSort" @sort="sortList">Price</sort-th>
                 <th></th>
               </tr>
             </thead>
@@ -481,10 +477,10 @@ export const Research = {
                 <td>{{ fmtDate(r.date_researched) }}</td>
                 <td :class="staleClass(r.days_since)">{{ fmtDaysSince(r.date_researched) }}</td>
                 <td><span class="score-pill">{{ r.fundamentals_score }}/10</span></td>
-                <td><span :class="decisionClass(r.decision)">{{ r.decision || 'NO_ACTION' }}</span></td>
+                <td><span :class="decisionClass(r.decision)">{{ decisionText(r.decision) }}</span></td>
                 <td>
                   <span :class="signalClass(r.signal)" v-if="r.signal"
-                        :title="'Valuation: ' + (r.valuation_assessment || '—')">{{ r.signal }}</span>
+                        :title="'At the valuation price · ' + (r.valuation_assessment || '—')">{{ r.signal }}</span>
                   <span class="text-muted" v-else>—</span>
                 </td>
                 <td>
@@ -602,28 +598,32 @@ export const Research = {
             </label>
           </div>
 
-          <h4 style="margin: 22px 0 10px">Critical criteria
-            <span style="text-transform: none; letter-spacing: 0; font-weight: 500"> · TRADE needs the first 3, INVEST all 4</span></h4>
+          <h4 style="margin: 22px 0 10px">Quality
+            <span style="text-transform: none; letter-spacing: 0; font-weight: 500"> · 7 of 10 fundamentals and no veto</span></h4>
           <div class="crit-list">
-            <div class="crit-row" v-for="c in critRows" :key="c.label">
-              <span class="crit-mark" :class="c.pass ? 'pass' : 'fail'"><hz-icon :name="c.pass ? 'check' : 'x'" small></hz-icon></span>
-              <span class="crit-label">{{ c.label }}</span>
-              <span class="badge" :class="c.kind === 'TRADE' ? 'blue' : 'green'">{{ c.kind }}</span>
-              <span class="sr-only">{{ c.pass ? 'pass' : 'fail' }}</span>
+            <div class="crit-row">
+              <span class="crit-mark" :class="fundamentalsScore >= 7 ? 'pass' : 'fail'"><hz-icon :name="fundamentalsScore >= 7 ? 'check' : 'x'" small></hz-icon></span>
+              <span class="crit-label">At least 7 of 10 fundamentals ({{ fundamentalsScore }})</span>
+              <span class="sr-only">{{ fundamentalsScore >= 7 ? 'pass' : 'fail' }}</span>
+            </div>
+            <div class="crit-row">
+              <span class="crit-mark" :class="quality.veto ? 'fail' : 'pass'"><hz-icon :name="quality.veto ? 'x' : 'check'" small></hz-icon></span>
+              <span class="crit-label">{{ quality.veto || (prefillInfo ? 'No veto' : 'No veto (Prefill checks equity, ROE > 50% and financials)') }}</span>
+              <span class="sr-only">{{ quality.veto ? 'fail' : 'pass' }}</span>
             </div>
           </div>
           <div class="verdict-pair">
-            <span class="status-pill" :class="criticalCriteria.can_trade ? 'green' : 'red'" style="height: 40px">
-              <hz-icon :name="criticalCriteria.can_trade ? 'check' : 'x'" small></hz-icon>{{ criticalCriteria.can_trade ? 'CAN TRADE' : 'NOT READY TO TRADE' }}
+            <span class="status-pill" :class="quality.pass ? 'green' : 'red'" style="height: 40px">
+              <hz-icon :name="quality.pass ? 'check' : 'x'" small></hz-icon>{{ quality.pass ? 'CANDIDATE' : 'WRITTEN OFF' }}
             </span>
-            <span class="status-pill" :class="criticalCriteria.can_invest ? 'green' : 'red'" style="height: 40px">
-              <hz-icon :name="criticalCriteria.can_invest ? 'check' : 'x'" small></hz-icon>{{ criticalCriteria.can_invest ? 'CAN INVEST' : 'NOT READY TO INVEST' }}
+            <span v-if="priceLabel" class="status-pill" :class="priceLabel === 'Value' ? 'green' : 'blue'" style="height: 40px">
+              <hz-icon :name="priceLabel === 'Value' ? 'shield' : 'trend'" small></hz-icon>{{ priceLabel === 'Value' ? 'VALUE · adds allowed' : 'SWING · no adds' }}
             </span>
           </div>
 
           <h4 style="margin: 22px 0 10px">Technicals · check in TradingView</h4>
           <div class="tech-ref">
-            <div><strong>RSI</strong> — Trade: &lt; 35 &amp; trending up · Invest: &lt; 40 &amp; trending up</div>
+            <div><strong>RSI</strong> — closed &lt; 35 in the last 5 days &amp; up on yesterday (the alerts check this daily)</div>
             <div><strong>STO Slow</strong> — &lt; 20 · <strong>STO Cross</strong> — Fast over Slow</div>
             <div><strong>Liquidity</strong> — Avg Daily Vol &gt; 10× your position size</div>
           </div>
@@ -714,7 +714,7 @@ export const Research = {
             <label for="rs-notes">Notes</label>
             <textarea id="rs-notes" v-model="form.notes"></textarea>
           </div>
-          <p class="muted small" style="margin: 14px 0 0">TRADE and INVEST feed the Alerts Buy list automatically.</p>
+          <p class="muted small" style="margin: 14px 0 0">Prefill sets the label from Quality; pick the other to override<template v-if="overridden"> (overridden: Quality says {{ decisionText(quality.label) }})</template>. Candidates feed the Alerts Buy list; a held stock labelled Written off EXITs on its next sell signal.</p>
         </section>
 
         <!-- Sticky verdict bar -->
@@ -750,7 +750,7 @@ export const Research = {
             </div>
             <div class="picker-meta">
               <span class="picker-ago" :title="fmtDate(picker.match.date_researched)">{{ fmtDaysSince(picker.match.date_researched) }}</span>
-              <span :class="decisionClass(picker.match.decision)">{{ (picker.match.decision || 'NO_ACTION').replace('_', ' ') }}</span>
+              <span :class="decisionClass(picker.match.decision)">{{ decisionText(picker.match.decision) }}</span>
             </div>
           </div>
           <div v-else-if="picker.checked && picker.ticker" class="text-muted" style="margin: 0.75rem 0; font-size: 0.85rem;">

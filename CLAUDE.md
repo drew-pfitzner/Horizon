@@ -34,7 +34,7 @@ cd Horizon
 ## Your Workflow
 
 1. **Market Check** (daily) — 6 indicators (Fed, VIX, RSI, Stochastic, S5FI, Fear/Greed) → outputs CAN TRADE? + position size %. **Fetch live data** fills all six from public sources; optional auto-fill does it on a schedule (see *Live market data*).
-2. **Research** (as needed) — Checklist (fundamentals + technicals) → Valuation → Smart money lookup → Decision (TRADE/INVEST/NO ACTION)
+2. **Research** (as needed) — Checklist (fundamentals + technicals) → Valuation → Smart money lookup → Label (Candidate / Written off, set by Prefill)
 3. **Trades** (when it happens) — Log entries/exits → System auto-calculates ROI, win/loss, performance
 4. **Smart Money** (reference) — Search by ticker (who holds it, %) or guru (full portfolio)
 
@@ -119,13 +119,13 @@ Not built yet:
 ### Research
 - **Edit view, numbered sections (§9.4)**:
   1. Prefill
-  2. Checklist: score meter, critical-criteria rows tagged TRADE/INVEST, smart
-     money
+  2. Checklist: score meter, Quality rows (7 of 10, no veto) with Value/Swing,
+     smart money
   3. Valuation
-  4. Label: Decision seg + notes
+  4. Label: Candidate / Written off seg + notes
 
-  A sticky **action bar** shows the live verdict (CAN INVEST / CAN TRADE / NOT
-  READY) with Discard / Confirm. On phone it sits above the tab bar.
+  A sticky **action bar** shows the live verdict (CANDIDATE / WRITTEN OFF, plus
+  Value/Swing) with Discard / Confirm. On phone it sits above the tab bar.
 - **`/research?ticker=X`** (what the top-bar search pushes) opens that ticker's
   latest entry, or a new form prefilled with it, then clears the query.
 - Checklist template (fundamentals + technicals)
@@ -134,8 +134,15 @@ Not built yet:
   - MOS (10% margin of safety) for conservative valuation
   - Shows average/median/MOS across 5 years
 - Smart money lookup (which gurus hold, %, QoQ changes)
-- Decision: TRADE / INVEST / NO ACTION
-- TRADE/INVEST decisions feed the Alerts Buy list automatically (no watch button)
+- **Label (spec §1, `labels.py`)**: the `decision` column now holds
+  `CANDIDATE` / `WRITTEN_OFF`. Prefill sets it (`/api/prefill` returns
+  `quality_score` + `label`: at least 7 of 10 fundamentals and no veto —
+  negative equity, median ROE > 50%, financial SIC); the seg overrides it.
+  `init_db` maps the old words on every boot (TRADE/INVEST → Candidate,
+  NO_ACTION/NULL → Written off), and `labels.is_candidate` still accepts them.
+- Candidates feed the Alerts Buy list automatically (no watch button). The list's
+  Price column is Value/Swing at the valuation's price; alerts re-decide it daily
+  from the close.
 
 ### Trades
 - **Open positions as cards (§9.5)**, largest first. Each card shows lots at
@@ -199,7 +206,7 @@ docker compose down             # Stop
 - **Docker context:** Build context is `Horizon/` itself; single `requirements.txt` installs both Horizon and smart_money deps
 - **Flask debug:** Set `FLASK_DEBUG=0` in Docker so auto-reloader doesn't kill background threads; defaults to `1` (true) locally
 - **Schedulers:** four daemon threads, all started in `app.py` behind the `WERKZEUG_RUN_MAIN` guard so the dev reloader doesn't double them — `alert_job` (daily signal check + before-close follow-up, on the NYSE calendar), `sm_job` (weekly 13F update), `market_data_job` (daily market-check fill), `update_job` (nightly app update). Each wakes at most hourly so a settings change lands without waiting out the full interval, and each catches up on boot if the box was off through its slot
-- **Alerts watch lists are derived** (`watch_sync.sync()`, run on every list read, check and "Signal now"): open trades → Held (kind from strategy), latest research per ticker with TRADE/INVEST → Buy (kind from decision), skipping research older than `alert_research_max_months` (default 6, 0 = no limit; set on the Alerts tab). Nothing is added/removed by hand. Dropped tickers are soft-deleted; one that returns after more than 7 days has its watermark cleared so it re-arms instead of pushing an old catch-up signal.
+- **Alerts watch lists are derived** (`watch_sync.sync()`, run on every list read, check and "Signal now"): open trades → Held (kind from strategy), latest research per ticker labelled Candidate → Buy, skipping research older than `alert_research_max_months` (default 6, 0 = no limit; set on the Alerts tab). Nothing is added/removed by hand. Dropped tickers are soft-deleted; one that returns after more than 7 days has its watermark cleared so it re-arms instead of pushing an old catch-up signal.
 - **Alerts dedupe:** each watch carries a `last_checked_bar` watermark; a ticker with a NULL watermark is *armed* at the current bar and fires nothing (no stale back-fill). Removing a watch is therefore a **soft delete** (`active = 0`) — a hard delete dropped the watermark, so remove/re-add re-armed the ticker and swallowed the signal in progress. Re-adding revives the same row.
 - **Alerts catch-up window** (`alert_catchup_days`, default 2, set on the Alerts settings card): for boxes that aren't on 24/7. The boot run already evaluates every bar past the watermark, but unbounded that means a machine off for a month pushes a month-old edge. A signal more than N **US business days** older than the latest completed bar is logged as `stale` and skipped, and the watermark still advances so it never resurfaces. Weekends don't age a signal — a Friday close is one business day old on Monday, which is the case this exists for; market holidays do count (erring toward "too old" beats pushing something you can't act on). `0` = only the most recent completed bar. A catch-up push that isn't from the latest bar carries `· from Fri 11 Sep close` in the body so it can't be read as today's.
 - **Alert timing (spec §5, `alert_schedule.py`)**: Settings → Alert Notifications → **When** = Before close / After close / Auto (`alert_when`), **Offset** minutes from the close (`alert_offset_min`, default 15, 1–120), **Usually up by** (`alert_up_by`, device-local, default 07:00, Auto only). Every slot is the NYSE close in America/New_York ± offset, from `market_calendar.py`, so DST on both sides is zoneinfo's job. Auto picks *before* when close − offset on the device clock (`HORIZON_TZ`/`TZ`, else `/etc/localtime`'s IANA name — a bare `astimezone()` offset froze DST) is at or after up-by; in Sydney that's before the close Nov–Mar (close 08:00) and after it in winter (06:00). Until `alert_when` is saved, the legacy `alert_check_time` seeds it (< 16:00 → before). `GET /api/alerts/timing-preview` gives the next slot for unsaved values; Settings shows "Mon 30 Nov, 7:45 am Sydney (before close)" (`fmtNextAlert`).
@@ -207,6 +214,32 @@ docker compose down             # Stop
 - **Before close** (`provisional` slot): `run_checks(provisional=True)` also evaluates today's still-open bar at its live price (`_check_open_bar`); those items are tagged `(provisional)` and logged with `alert_log.provisional = 1`. The watermark stays at the last *completed* bar. A **follow-up** slot at close + offset runs `run_followup()`: it settles each unsettled provisional row (`alert_log.followup` = `held` / `faded` / `expired`) and sends one short "did not hold" message only if something faded, moving no watermark and sending no new signal. If the box missed the follow-up, the next normal run includes the "did not hold" line instead (said once). On the next slot a held signal is found by `_already_sent` and not resent; one that formed only at the close goes out as a catch-up tagged `from <day> close`. Boot catch-up and "Check now" never run provisionally. Caveat: the volume filter compares a partial day's volume with the 10-bar MA, so it under-reads intraday.
 - **One push per run** (`notify.push_summary`): every action is one line of a single ntfy message, e.g. `BUY MNST A$163 · ADD NFLX lot 3 (A$163, 0.5% room) · SELL DECK 2 lots +6.1%`. `alert_job._summary_context` supplies A$/lot (latest market check × stored portfolio), each open position's % of portfolio (cost × `fx_rates`) and weighted entry; anything unknown is just left out. Title `Horizon: N actions` (+ `(before close)`), priority 4 if a SELL/EXIT is in it. Each action is still its own `alert_log` row with the push's outcome, so dedupe and the bell are unchanged; a failed push holds the watermark of every ticker with a closed-bar action in it. Quiet run: nothing, unless `alert_all_quiet` is on (scheduled slots only, never boot/Check now). **Tap** opens `<ntfy_click_url>/#/alerts` via ntfy's `Click` header (set the Tailscale address in Settings).
 - **Alerts never double-send:** beyond the watermark, every push is checked against `alert_log` for an existing `ok = 1` row on the same (ticker, `bar_date`, `signal_dir`). The watermark normally makes a repeat impossible, but it can be lost — watch_sync clears it when a dropped ticker returns after a week, a restored backup can be behind — and `alert_log` is the record of what the phone actually received, so it gets the last word.
+- **Signal engine (spec §3/§4, step 5; `signals.py`)**: one rule for every stock,
+  no Trade/Invest split (`kind` is accepted and ignored). **BUY** edge = *armed*
+  (RSI closed < `buy_rsi_arm` 35 on one of the last `arm_window` 5 bars, today
+  included) + RSI above yesterday's (exactly 1 bar; `rsi_rising_bars` is gone)
+  + %D < 20 and %K > %D + volume ≥ `vol_tolerance_pct` 90% of its 10-bar MA.
+  **SELL** edge = RSI > `sell_rsi` 60 (`sell_rsi_high` 55 when market risk is
+  HIGH) and below yesterday's + %D > 80 and %K < %D. `evaluate(bars, params,
+  risk=)` takes the level as a string or a `{date: level}` map (for the
+  backtest); alert_job passes the latest market check's level. A stored
+  pre-step-5 `alert_signal` still loads, its old keys just drop.
+- **What an edge does (`alert_job.decide()`)** — returns `(action, reason)`:
+  - BUY edge, not held → **BUY**. Held → **ADD** only if **Value** (latest
+    close ≤ the latest `valuations.valuation_mos` for the ticker; no valuation =
+    no add) and position % + lot % ≤ the 5% cap (unknown % → allowed).
+    Latest market check `NO_TRADE` blocks both.
+  - SELL edge, held → **EXIT** if the latest research is Written off (even at a
+    loss); else **SELL** all lots if the combined position is in profit after
+    fees (`in_profit`: shares × price − Tiered exit fee > Σ cost + entry fees,
+    a NULL entry fee estimated); else nothing, "held: in loss". A ticker with
+    no research is not "written off".
+  - A held-back edge is logged in the job log with its reason, nothing goes to
+    `alert_log`, and the watermark still moves past it. EXIT rows log
+    `action = EXIT`, `signal_dir = SELL` (dedupe unchanged). Signal now rows
+    carry `label`, `price_label`, and `note` + `delivery = "none"` for a held-back
+    edge. The context (`_summary_context`) is built once per run and shared by
+    `decide` and the summary push.
 - **Alerts "Signal now"** (`GET /api/alerts/now` → `alert_job.current_state()`): read-only snapshot of every active watch at the latest closed bar, ignoring the watermark and sending nothing. Reports the edge on that bar plus the most recent signal in the 2y window, tagged `sent` / `missed` (watermark was already past it) / `stale` (older than the catch-up window, so the next check would skip it too) / `pending`, with `business_days_old`. Use it when an expected alert never arrived — a normal check can't tell you, since an armed or already-fired ticker is silent by design.
 - **Signal now is persisted** (`alert_job.refresh_snapshot()` → setting `alert_snapshot = {at, rows}`). Every `run_checks()` stores it at the end, reusing the bars it already fetched (taken after the sends commit, so this run's pushes read `sent`); the daily slot refreshes it even with push alerts off; `GET /now` (Refresh) recomputes and stores. The tab reads `GET /api/alerts/snapshot` on mount, so it opens filled in with no network. The card is collapsed by default (`horizon.alerts.nowOpen` in `localStorage`) with a one-line header summary — count, latest signal, as-of time — and sorts by last-signal date (newest first, no-signal rows last) or by ticker.
 
@@ -447,7 +480,7 @@ hand also works, but the next CSV that touches that position will re-derive the
 columns the importer owns (entry/exit dates, prices, share count, fees) — notes,
 strategy and sector are never overwritten.
 
-**Tests**: `venv/bin/python -m unittest discover -s tests -t .` — 116 cases across
+**Tests**: `venv/bin/python -m unittest discover -s tests -t .` — 146 cases across
 the importer, the alert catch-up and sizing (`tests/test_sizing.py`: lot tier,
 Tiered fees, Account Summary NAV). The importer's cover re-imports, overlapping
 windows, both import orders, scale-ins, sell-outs, partial exits in both shapes,
@@ -458,7 +491,12 @@ signal pushed, an out-of-window one skipped with the watermark still advancing, 
 duplicate refused, and a failed send left to retry. `tests/test_signal_delivery.py` (step 4) covers the
 calendar (holidays, early closes, the Sydney close through both DSTs), Before/After/Auto
 slots, the summary line, the Click header, one push per run, the failed-push
-watermark, all quiet, and the follow-up. Test modules that touch the DB must sort
+watermark, all quiet, and the follow-up. `tests/test_signal_engine.py` (step 5) covers
+arming and its window, RSI rising 1, the volume tolerance, the sell rule's falling
+RSI and HIGH threshold (string and per-day map), every `decide()` branch (NO TRADE,
+Value/Swing, the cap, profit after fees, EXIT), held-back runs, the snapshot note,
+the label migration, the Buy list from Candidates, and the research/prefill routes.
+Test modules that touch the DB must sort
 after `test_ibkr_import.py` (it sets `HORIZON_DB_PATH` outright; the others
 `setdefault`). `tests/test_ui.py` (step 3)
 covers the following:
@@ -593,11 +631,11 @@ Pulls XBRL company facts → 10-item Fundamentals checklist + score, SM holding 
 
 **Unsupported:** IFRS / foreign 20-F filers (e.g. SAP) report under `ifrs-full`, not `us-gaap` — returns a clear "not supported" message. Foreign filers that file 10-K in us-gaap (CHKP, ACN, GRMN) work fine.
 
-**App integration (Prefill):** `research_cli.py` is also the shared engine behind the app's Prefill. `analyze()` returns a rich dict; `to_horizon_prefill()` maps it to Horizon form fields (checklist flags keyed by DB column name + `roe1..5`/`payout1..5` latest-first with payout as %). `routes/prefill.py` exposes `GET /api/prefill/<ticker>`. The **Prefill** button in the Research view fills the fundamentals checklist + Price<MOS (leaves technicals/notes/decision alone); the one in the Valuation view fills ROE/payout/equity/shares/price. Both show a banner with verdict + financial/veto warnings. Network-bound (SEC + Yahoo), so it's an explicit button click, not on-blur. Payout is emitted as % (form divides by 100 before the API), and non-dividend years are 0 (not omitted) so the 5-yr median isn't skewed.
+**App integration (Prefill):** `research_cli.py` is also the shared engine behind the app's Prefill. `analyze()` returns a rich dict; `to_horizon_prefill()` maps it to Horizon form fields (checklist flags keyed by DB column name + `roe1..5`/`payout1..5` latest-first with payout as %). `routes/prefill.py` exposes `GET /api/prefill/<ticker>`. The **Prefill** button in the Research view fills the fundamentals checklist + Price<MOS and sets the label from Quality (leaves technicals/notes alone); the one in the Valuation view fills ROE/payout/equity/shares/price. Both show a banner with verdict + financial/veto warnings. Network-bound (SEC + Yahoo), so it's an explicit button click, not on-blur. Payout is emitted as % (form divides by 100 before the API), and non-dividend years are 0 (not omitted) so the 5-yr median isn't skewed.
 
 ## Pine Script (`horizon_signal.pine`)
 
-TradingView indicator that mirrors the Research view's Technicals checklist. Edge-triggered: fires on the first bar all conditions go true simultaneously.
+TradingView indicator. **Not yet on the step-5 rules** (arming, RSI rising 1, volume tolerance, falling-RSI sell): step 7 brings it and `horizon_strategy.pine` in line with `signals.py`. Until then the description below is the script as it stands. Edge-triggered: fires on the first bar all conditions go true simultaneously.
 
 **Buy gates** (all must be true): RSI < 35 (Trade) or < 40 (Invest); RSI rising for N bars (`rsiTrendBars`, 0=off, 1=1 up-bar, 2+=N consecutive); Stoch %D < 20; %K > %D; volume > 10-bar MA (optional).
 

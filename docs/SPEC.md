@@ -312,7 +312,7 @@ Exceptions: step 2's prompt says to stop for approval after publishing the mock-
 - [x] **2. Mock-up:** Home and Research Artifact. Approved 2026-11-28: https://claude.ai/artifact/Rx5fy6DU8jUd5UvYYdnLTS
 - [x] **3. Design system, app frame, restyle of existing views**
 - [x] **4. Alert delivery:** timing modes, NYSE calendar, one summary push, ntfy click URL
-- [ ] **5. Signal engine:**
+- [x] **5. Signal engine:**
   - arming rule
   - RSI rising 1
   - volume tolerance

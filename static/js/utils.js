@@ -95,9 +95,14 @@ export function statusClass(status) {
 }
 
 export function decisionClass(decision) {
-  if (decision === "TRADE") return "badge blue";
-  if (decision === "INVEST") return "badge green";
+  if (decision === "CANDIDATE") return "badge green";
+  if (decision === "WRITTEN_OFF") return "badge red";
   return "badge";
+}
+
+// Research label wording (spec §1).
+export function decisionText(decision) {
+  return { CANDIDATE: "Candidate", WRITTEN_OFF: "Written off" }[decision] || "Written off";
 }
 
 export function assessmentClass(a) {

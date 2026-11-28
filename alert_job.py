@@ -18,6 +18,12 @@ Design goals (see ALERTS_PLAN.md):
     is then checked as usual and a provisional push that held is not resent.
   * One push per run: every action goes into a single ntfy message
     (notify.push_summary), logged per ticker in alert_log.
+  * What a signal does (spec §3/§4, decide()): a BUY edge is BUY when not
+    held, ADD when held, Value and the lot fits under the cap, else nothing;
+    NO TRADE blocks both. A SELL edge is SELL (all lots) only when the combined
+    position is in profit after fees, EXIT when the stock is Written off, else
+    nothing ("held: in loss"). A suppressed signal is logged in the job log and
+    its bar still moves the watermark.
 
 Reuses the sm_job background-thread + ring-buffer pattern.
 """
@@ -30,7 +36,9 @@ from zoneinfo import ZoneInfo
 from db import get_db, get_setting, set_setting
 from prices import fetch_history
 from signals import evaluate
-from notify import action_for, format_item, push_summary, push_quiet
+from notify import format_item, push_summary, push_quiet
+from fees import schedule as fee_schedule, tiered_commission
+import labels
 import alert_schedule
 import market_calendar as cal
 import watch_sync
@@ -215,17 +223,59 @@ def _mark_followup(db, ids, value):
         db.execute("UPDATE alert_log SET followup = ? WHERE id = ?", (value, i))
 
 
-def _item(*, ticker, bucket, kind, direction, bar, from_bar=None,
+def _item(*, ticker, bucket, kind, direction, action, bar, from_bar=None,
           provisional=False):
     return {"ticker": ticker, "bucket": bucket, "kind": kind,
-            "direction": direction, "action": action_for(bucket, direction),
+            "direction": direction, "action": action,
             "bar_date": bar["date"], "price": bar["close"],
             "rsi": bar.get("rsi"), "d": bar.get("d"),
             "from_bar": from_bar, "provisional": provisional}
 
 
+def in_profit(pos, price, sched=None):
+    """Combined position in profit after fees: what selling every share at
+    `price` brings in, less the Tiered exit commission, against what the
+    lots cost including their entry commissions. None if unknown."""
+    if not pos or not pos.get("shares") or price is None or pos.get("cost") is None:
+        return None
+    shares = pos["shares"]
+    proceeds = shares * price - tiered_commission(shares, price, sched or fee_schedule())
+    return proceeds > pos["cost"]
+
+
+def decide(direction, ticker, bucket, price, ctx):
+    """What an engine edge means for this ticker (spec §3/§4).
+
+    Returns (action, reason): action is BUY / ADD / SELL / EXIT, or None with
+    the reason it was held back ("held: Swing", "held: in loss", ...)."""
+    ctx = ctx or {}
+    pos = (ctx.get("positions") or {}).get(ticker)
+    research = (ctx.get("research") or {}).get(ticker) or {}
+    if direction == "BUY":
+        if ctx.get("crash_risk") == "NO_TRADE":
+            return None, "blocked: NO TRADE"
+        if bucket != "HELD":
+            return "BUY", None
+        value = labels.price_label(price, research.get("mos"))
+        if value is None:
+            return None, "held: no valuation, no add"
+        if value != "Value":
+            return None, "held: Swing, no add"
+        pct, lot, cap = (pos or {}).get("pct"), ctx.get("lot_pct"), ctx.get("cap_pct") or 5.0
+        if pct is not None and lot and pct + lot > cap + 1e-9:
+            return None, f"held: Value at the cap ({pct:.1f}% + {lot:g}% > {cap:g}%)"
+        return "ADD", None
+    if bucket != "HELD":
+        return None, "not held"
+    if research.get("label") == labels.WRITTEN_OFF:
+        return "EXIT", None
+    if in_profit(pos, price, ctx.get("fees")) is False:
+        return None, "held: in loss"
+    return "SELL", None
+
+
 def _check_open_bar(db, *, ticker, bucket, kind, bars, now_et, signal_params,
-                    directions):
+                    directions, ctx=None):
     """Provisional pass over today's still-open bar. Returns the actions due.
 
     An edge on that bar is pushed at its live price, marked provisional. The
@@ -236,20 +286,26 @@ def _check_open_bar(db, *, ticker, bucket, kind, bars, now_et, signal_params,
     today = now_et.strftime("%Y-%m-%d")
     if not bars or bars[-1]["date"] != today or not _session_open(now_et):
         return []
-    bar = evaluate(bars, kind=kind, params=signal_params)[-1]
+    bar = evaluate(bars, kind=kind, params=signal_params,
+                   risk=(ctx or {}).get("risk"))[-1]
     out = []
     for direction in directions:
         if not bar["buy" if direction == "BUY" else "sell"]:
             continue
         if _already_sent(db, ticker, today, direction):
             continue
-        out.append(_item(ticker=ticker, bucket=bucket, kind=kind,
+        action, reason = decide(direction, ticker, bucket, bar["close"], ctx)
+        if not action:
+            _append(f"{ticker}: {direction} signal @ {today} (provisional) — {reason}")
+            continue
+        out.append(_item(ticker=ticker, bucket=bucket, kind=kind, action=action,
                          direction=direction, bar=bar, provisional=True))
     return out
 
 
 def _check_closed_bars(db, *, ticker, bucket, kind, bars, last_checked,
-                       signal_params, max_age, directions, session_open=False):
+                       signal_params, max_age, directions, session_open=False,
+                       ctx=None):
     """The latest edge among completed bars past the watermark.
 
     Returns {items, held, faded}: the actions due (sent by the caller in the
@@ -259,7 +315,8 @@ def _check_closed_bars(db, *, ticker, bucket, kind, bars, last_checked,
     `session_open`: today's bar is still trading, so even the latest completed
     bar is yesterday's — the push says which close it's from."""
     latest_bar = bars[-1]["date"]
-    series = evaluate(bars, kind=kind, params=signal_params)
+    series = evaluate(bars, kind=kind, params=signal_params,
+                      risk=(ctx or {}).get("risk"))
     # Only bars newer than the watermark are eligible (catch-up window).
     eligible = [s for s in series if s["date"] > last_checked]
 
@@ -271,7 +328,8 @@ def _check_closed_bars(db, *, ticker, bucket, kind, bars, last_checked,
         if not hits:
             continue
         sig = hits[-1]  # only the latest edge in the window
-        action = action_for(bucket, direction)
+        action, reason = decide(direction, ticker, bucket, sig["close"], ctx)
+        action = action or direction
         age = _business_days_between(sig["date"], latest_bar)
 
         # Past the catch-up window: too old to act on, so note it and
@@ -291,8 +349,15 @@ def _check_closed_bars(db, *, ticker, bucket, kind, bars, last_checked,
                         "(sent provisionally)")
             continue
 
+        # Held back by the position (Swing, at the cap, in loss, NO TRADE):
+        # logged here, nothing sent, and the watermark still moves past it.
+        if reason:
+            _append(f"{ticker}: {direction} signal @ {sig['date']} — {reason}")
+            continue
+
         items.append(_item(
-            ticker=ticker, bucket=bucket, kind=kind, direction=direction, bar=sig,
+            ticker=ticker, bucket=bucket, kind=kind, direction=direction,
+            action=action, bar=sig,
             from_bar=sig["date"] if (age or session_open) else None))
     return {"items": items, "held": held, "faded": faded}
 
@@ -325,7 +390,13 @@ def _summary_context(db):
     row = db.execute("SELECT position_size_pct FROM market_check "
                      "ORDER BY date DESC LIMIT 1").fetchone()
     lot_pct = row["position_size_pct"] if row else None
-    ctx = {"ccy": ccy, "lot_pct": lot_pct,
+    gate = db.execute("SELECT crash_risk, position_size_level FROM market_check "
+                      "ORDER BY date DESC LIMIT 1").fetchone()
+    sched = fee_schedule()
+    ctx = {"ccy": ccy, "lot_pct": lot_pct, "fees": sched,
+           "risk": gate["position_size_level"] if gate else None,
+           "crash_risk": gate["crash_risk"] if gate else None,
+           "research": watch_sync.research_state(db),
            "lot_base": value * lot_pct / 100 if value and lot_pct else None,
            "cap_pct": float(get_setting("max_position_pct", 5.0) or 5.0),
            "positions": {}}
@@ -339,17 +410,21 @@ def _summary_context(db):
                                           "fx": _fx(rates, t["currency"], ccy)})
         gross = t["entry_price"] * t["shares"]
         a["gross"] += gross
-        a["cost"] += gross + (t["entry_fee"] or 0)
+        fee = t["entry_fee"]
+        if fee is None:   # NULL = estimate (fees.py), as routes/trades does
+            fee = tiered_commission(t["shares"], t["entry_price"], sched)
+        a["cost"] += gross + fee
         a["shares"] += t["shares"]
     for ticker, a in agg.items():
         ctx["positions"][ticker] = {
             "avg_entry": a["gross"] / a["shares"],
+            "shares": a["shares"], "cost": a["cost"],
             "pct": (a["cost"] * a["fx"] / value * 100) if (a["fx"] and value) else None,
         }
     return ctx
 
 
-def _send_run(db, items, faded, held, *, checked, quiet_ok):
+def _send_run(db, items, faded, held, *, checked, quiet_ok, ctx=None):
     """The run's one push, then its bookkeeping. Returns (fired, failed, ok).
 
     Every action is logged under its own ticker with the push's outcome, so
@@ -361,7 +436,7 @@ def _send_run(db, items, faded, held, *, checked, quiet_ok):
             ok, err = push_quiet(checked)
             _append("All quiet — sent" if ok else f"All quiet — send failed: {err}")
         return 0, 0, True
-    ctx = _summary_context(db)
+    ctx = ctx or _summary_context(db)
     ok, err, title, body = push_summary(items, ctx, faded)
     for it in items:
         _log(db, ticker=it["ticker"], bucket=it["bucket"], action=it["action"],
@@ -407,6 +482,7 @@ def run_checks(provisional=False, scheduled=False):
                 "WHERE active = 1 ORDER BY ticker"
             ).fetchall()
 
+            ctx = _summary_context(db)
             items, faded, held = [], [], []
             marks = {}          # ticker → bar the watermark moves to
             for w in watches:
@@ -444,7 +520,7 @@ def run_checks(provisional=False, scheduled=False):
                         db, ticker=ticker, bucket=bucket, kind=kind, bars=bars,
                         last_checked=last_checked, signal_params=signal_params,
                         max_age=max_age, directions=directions,
-                        session_open=provisional and session_open)
+                        session_open=provisional and session_open, ctx=ctx)
                     items += got["items"]
                     faded += got["faded"]
                     held += got["held"]
@@ -454,10 +530,11 @@ def run_checks(provisional=False, scheduled=False):
                     items += _check_open_bar(
                         db, ticker=ticker, bucket=bucket, kind=kind,
                         bars=open_bars, now_et=now_et,
-                        signal_params=signal_params, directions=directions)
+                        signal_params=signal_params, directions=directions,
+                        ctx=ctx)
 
             f, x, ok = _send_run(db, items, faded, held, checked=checked,
-                                 quiet_ok=scheduled)
+                                 quiet_ok=scheduled, ctx=ctx)
             fired += f
             failed += x
             # Advance a watermark unless that ticker's closed-bar action failed
@@ -508,13 +585,14 @@ def run_followup():
                 "JOIN alert_watch w ON w.ticker = a.ticker "
                 "WHERE a.ok = 1 AND a.provisional = 1 AND a.followup IS NULL"
             ).fetchall()
+            risk = _summary_context(db)["risk"]
             held, faded = [], []
             for r in rows:
                 bars, _ = fetch_history(r["ticker"])
                 bars = _completed_bars(bars, now_et) if bars else []
                 if not bars:
                     continue
-                series = evaluate(bars, kind=r["kind"], params=signal_params)
+                series = evaluate(bars, kind=r["kind"], params=signal_params, risk=risk)
                 h, f = _review_provisional(db, r["ticker"], series, max_age)
                 held += h
                 faded += f
@@ -568,6 +646,7 @@ def current_state(prefetched=None):
             "SELECT ticker, bar_date, signal_dir FROM alert_log "
             "WHERE ok = 1 AND bar_date IS NOT NULL"
         ).fetchall()}
+        ctx = _summary_context(db)
     if not watches:
         return []
 
@@ -585,26 +664,34 @@ def current_state(prefetched=None):
         row = {"ticker": w["ticker"], "bucket": w["bucket"], "kind": w["kind"],
                "last_checked_bar": w["last_checked_bar"], "source": source,
                "bar_date": None, "close": None, "rsi": None, "k": None, "d": None,
-               "signal": None, "action": None, "last_signal": None, "error": None}
+               "signal": None, "action": None, "last_signal": None, "error": None,
+               "label": ((ctx["research"].get(w["ticker"]) or {}).get("label")),
+               "price_label": None, "note": None}
         bars = _completed_bars(bars, now_et) if bars else []
         if not bars:
             row["error"] = "price fetch failed" if not source else "no completed bars"
             out.append(row)
             continue
 
-        series = evaluate(bars, kind=w["kind"], params=signal_params)
+        series = evaluate(bars, kind=w["kind"], params=signal_params, risk=ctx["risk"])
         directions = ["BUY"] if w["bucket"] == "BUY" else ["BUY", "SELL"]
         latest = series[-1]
+        mos = (ctx["research"].get(w["ticker"]) or {}).get("mos")
         row.update(bar_date=latest["date"], close=latest["close"],
-                   rsi=latest["rsi"], k=latest["k"], d=latest["d"])
+                   rsi=latest["rsi"], k=latest["k"], d=latest["d"],
+                   price_label=labels.price_label(latest["close"], mos))
         row["signal"] = next(
             (dd for dd in directions if latest["buy" if dd == "BUY" else "sell"]), None)
         if row["signal"]:
-            row["action"] = action_for(w["bucket"], row["signal"])
+            row["action"], row["note"] = decide(
+                row["signal"], w["ticker"], w["bucket"], latest["close"], ctx)
 
         last = _latest_signal(series, directions)
         if last:
-            last["action"] = action_for(w["bucket"], last["direction"])
+            # Decided at its own close against today's position and labels —
+            # what the next check would do with it.
+            last["action"], last["note"] = decide(
+                last["direction"], w["ticker"], w["bucket"], last["close"], ctx)
             key = (w["ticker"], last["date"], last["direction"])
             # How many business days behind the latest bar it is — the same
             # measure the catch-up window uses, so "stale" here means the next
@@ -613,6 +700,8 @@ def current_state(prefetched=None):
                 last["date"], latest["date"])
             if key in delivered:
                 last["delivery"] = "sent"
+            elif last["note"]:
+                last["delivery"] = "none"   # held back: nothing to send
             elif w["last_checked_bar"] and last["date"] <= w["last_checked_bar"]:
                 last["delivery"] = "missed"
             elif last["business_days_old"] > max_age:

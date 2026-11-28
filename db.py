@@ -126,7 +126,7 @@ def init_db():
                 tech_sto_ok INTEGER DEFAULT 0,
                 tech_cross_ok INTEGER DEFAULT 0,
                 price_below_mos INTEGER DEFAULT 0,
-                decision TEXT DEFAULT 'NO_ACTION',
+                decision TEXT DEFAULT 'WRITTEN_OFF',  -- CANDIDATE | WRITTEN_OFF (labels.py)
                 notes TEXT,
                 latest_valuation_id INTEGER REFERENCES valuations(id),
                 created_at TEXT,
@@ -259,6 +259,14 @@ def init_db():
         # Which imported position a row belongs to. NULL = logged by hand; the
         # importer adopts such a row rather than duplicating it.
         _add_column_if_missing(db, "trades", "import_key", "TEXT")
+
+        # Spec §1: the Research decision is the Quality label. The old words map
+        # across (TRADE/INVEST → Candidate, NO_ACTION → Written off), so the Buy
+        # list is the same the moment after the migration as the moment before.
+        db.execute("UPDATE researched_stocks SET decision = 'CANDIDATE' "
+                   "WHERE UPPER(decision) IN ('TRADE', 'INVEST')")
+        db.execute("UPDATE researched_stocks SET decision = 'WRITTEN_OFF' "
+                   "WHERE decision IS NULL OR UPPER(decision) NOT IN ('CANDIDATE', 'WRITTEN_OFF')")
 
 
 def _add_column_if_missing(db, table, column, coltype):

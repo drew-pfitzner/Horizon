@@ -104,7 +104,7 @@ class CatchupTest(unittest.TestCase):
                 (ticker, bucket, today, last_checked))
 
     def signals_on(self, *dates, direction="buy"):
-        alert_job.evaluate = lambda bars, kind=None, params=None: _series(
+        alert_job.evaluate = lambda bars, kind=None, params=None, risk=None: _series(
             *dates, direction=direction)
 
     def watermark(self, ticker="AAPL"):
@@ -250,7 +250,7 @@ class CatchupTest(unittest.TestCase):
     def edges(self, *dates, direction="buy"):
         """Like signals_on, but the series stops where the bars passed in stop,
         so a dropped open bar really is missing from the closed-bar pass."""
-        def fake(bars, kind=None, params=None):
+        def fake(bars, kind=None, params=None, risk=None):
             return [{"date": b["date"], "close": b["close"], "rsi": 30.0, "k": 15.0,
                      "d": 12.0, "buy": False, "sell": False,
                      **({direction: True} if b["date"] in dates else {})}

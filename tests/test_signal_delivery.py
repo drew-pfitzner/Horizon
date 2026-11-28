@@ -201,7 +201,7 @@ class OnePush(unittest.TestCase):
             self._ticker = t
             return list(BARS), "test"
 
-        def evaluate(bars, kind=None, params=None):
+        def evaluate(bars, kind=None, params=None, risk=None):
             e = self.edges.get(self._ticker, self.edges.get("*", {}))
             return [{"date": b["date"], "close": b["close"], "rsi": 30.0, "k": 15.0,
                      "d": 12.0, "buy": "buy" in e.get(b["date"], ()),
@@ -236,6 +236,9 @@ class OnePush(unittest.TestCase):
     def test_every_action_goes_in_one_message(self):
         self.watch("MNST")
         self.watch("DECK", bucket="HELD")
+        with dbmod.get_db() as db:   # a Value stock, so the add goes out (step 5)
+            db.execute("INSERT INTO valuations (ticker, valuation_date, valuation_mos) "
+                       "VALUES ('DECK', '2026-11-01', 120.0)")
         self.edges = {"*": {MON: ("buy", "sell")}}
 
         summary = alert_job.run_checks()
