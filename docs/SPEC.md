@@ -258,6 +258,7 @@ Inspiration: three dark dashboard mock-ups the user supplied. Take the **directi
   - gate pill (e.g. `CAN TRADE · MED · A$163/lot`)
   - bell with the last alerts
 - **iPhone:** bottom tab bar (Home, Market, Research, Trades, Alerts, with the rest under More).
+- **Home Screen web app:** the user runs it from the iPhone Home Screen, so it must work standalone (no Safari bars): web-app meta tags and manifest, and safe-area insets under the tab bar and sticky Confirm bar.
 
 **9.3 Home:**
 - **Gate banner:** status, risk level, lot size in dollars, next alert time.
@@ -308,7 +309,7 @@ Exceptions: step 2's prompt says to stop for approval after publishing the mock-
   - portfolio value set to the current NAV
   - `get_account_summary` added to `CLAUDE_PROMPT` and parsed
   - Tiered commission estimate
-- [ ] **2. Mock-up:** Home and Research Artifact. **Wait for approval.**
+- [x] **2. Mock-up:** Home and Research Artifact. Approved 2026-11-28: https://claude.ai/artifact/Rx5fy6DU8jUd5UvYYdnLTS
 - [ ] **3. Design system, app frame, restyle of existing views**
 - [ ] **4. Alert delivery:** timing modes, NYSE calendar, one summary push, ntfy click URL
 - [ ] **5. Signal engine:**
