@@ -293,6 +293,16 @@ Inspiration: three dark dashboard mock-ups the user supplied. Take the **directi
 
 One commit per step, each with tests (`venv/bin/python -m unittest discover -s tests -t .`) and an update to the root `CLAUDE.md`.
 
+**End of every step:** the closing summary ends with the **next step's prompt** in a code block, ready to paste after `/clear`. Use this template, with N = the next unticked step:
+
+```
+Read docs/SPEC.md — it's the agreed spec for the Horizon signal system. Don't re-research or re-derive anything in it; the decisions are final unless I say otherwise.
+
+Build step N only from §10. Read only the files you need. Add tests, run the suite, update the root CLAUDE.md, tick step N in the spec, and commit (spec included). Then stop, summarise in a few lines, and end with the prompt for the next step.
+```
+
+Exceptions: step 2's prompt says to stop for approval after publishing the mock-up (no commit until approved), and step 3's prompt names the approved mock-up's Artifact link.
+
 - [x] **1. Sizing:**
   - account-size tier in `compute_gate`
   - portfolio value set to the current NAV
