@@ -24,7 +24,15 @@ DEFAULT_SETTINGS = {
     "ntfy_server": "https://ntfy.sh",
     "ntfy_topic": "",            # empty = alerts disabled until set (use a long random topic)
     "alert_enabled": False,
-    "alert_check_time": "16:20",  # US/Eastern; after the 4pm close, or before it for a provisional check
+    # Legacy (pre step 4) raw ET slot; only read to seed alert_when. See
+    # alert_job.schedule_config().
+    "alert_check_time": "16:20",
+    # Timing (spec §5): alert_when = before | after | auto is deliberately not
+    # defaulted here, so an old provisional check time carries over.
+    "alert_offset_min": 15,       # minutes from the NYSE close
+    "alert_up_by": "07:00",       # device-local time; Auto goes "before" if close − offset is at/after it
+    "alert_all_quiet": False,     # push "all quiet" on a scheduled run with nothing to do
+    "ntfy_click_url": "",         # Tailscale address; tapping a push opens <it>/#/alerts
     # Catch-up window, in US business days: how old a signal may be and still be
     # pushed when the box comes back online after being off. 0 = only the most
     # recent completed bar. Weekends don't count, so a Friday signal is still
@@ -234,6 +242,9 @@ def init_db():
         _add_column_if_missing(db, "alert_watch", "last_checked_bar", "TEXT")
         # 1 = pushed off today's still-open bar by a pre-close check slot.
         _add_column_if_missing(db, "alert_log", "provisional", "INTEGER DEFAULT 0")
+        # A provisional push once its bar has closed: 'held', 'faded' (the
+        # did-not-hold notice went out) or 'expired'. NULL = not settled yet.
+        _add_column_if_missing(db, "alert_log", "followup", "TEXT")
 
         # Commission. NULL means "estimate it (IBKR Tiered, fees.py)"; a stored number
         # (including 0) is an explicit override.

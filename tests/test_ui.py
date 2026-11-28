@@ -104,6 +104,9 @@ class UiHelpers(unittest.TestCase):
         # 16:20 ET Mon 30 Nov = 08:20 Tue 1 Dec in Sydney (AEDT).
         self.assertEqual(self.r["when"], "Tue 1 Dec, 8:20 am")
         self.assertEqual(self.r["when_bad"], [None, None])
+        # Spec §5 preview: the box's own clock, named, with the mode.
+        self.assertEqual(self.r["next_alert"], "Tue 1 Dec, 7:45 am Sydney (before close)")
+        self.assertEqual(self.r["next_alert_after"], "Mon 30 Nov, 4:15 pm New York (after close)")
 
 
 class FrameAndWebApp(unittest.TestCase):
@@ -184,26 +187,29 @@ class Routes(unittest.TestCase):
 
 
 class NextCheck(unittest.TestCase):
-    def setUp(self):
-        self._orig = alert_job._check_time
-        alert_job._check_time = lambda: (16, 20)
-
-    def tearDown(self):
-        alert_job._check_time = self._orig
+    """next_check_at on the NYSE calendar, After close + 15 (step 4)."""
+    CFG = {"when": "after", "offset": 15, "up_by": "07:00"}
 
     def at(self, *args):
         return datetime(*args, tzinfo=alert_job.ET)
 
+    def nxt(self, now):
+        return alert_job.next_check(now, cfg=self.CFG)[0]
+
     def test_later_today(self):
-        self.assertEqual(alert_job.next_check_at(self.at(2026, 11, 30, 9, 0)), self.at(2026, 11, 30, 16, 20))
+        self.assertEqual(self.nxt(self.at(2026, 11, 30, 9, 0)), self.at(2026, 11, 30, 16, 15))
 
     def test_past_slot_rolls_to_tomorrow(self):
-        self.assertEqual(alert_job.next_check_at(self.at(2026, 12, 1, 16, 20)), self.at(2026, 12, 2, 16, 20))
+        self.assertEqual(self.nxt(self.at(2026, 12, 1, 16, 15)), self.at(2026, 12, 2, 16, 15))
 
     def test_skips_weekend(self):
-        # Fri after the slot, Sat and Sun all land on Monday.
+        # Fri 27 Nov closes at 13:00, so after its slot, Sat and Sun all land on Monday.
         for now in (self.at(2026, 11, 27, 17, 0), self.at(2026, 11, 28, 9, 0), self.at(2026, 11, 29, 23, 0)):
-            self.assertEqual(alert_job.next_check_at(now), self.at(2026, 11, 30, 16, 20))
+            self.assertEqual(self.nxt(now), self.at(2026, 11, 30, 16, 15))
+
+    def test_skips_holiday_and_uses_early_close(self):
+        # Thanksgiving (Thu 26 Nov) is shut; Friday is a 13:00 early close.
+        self.assertEqual(self.nxt(self.at(2026, 11, 25, 17, 0)), self.at(2026, 11, 27, 13, 15))
 
 
 if __name__ == "__main__":

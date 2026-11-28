@@ -43,6 +43,15 @@ def _zone():
             return ZoneInfo(name)
         except (ZoneInfoNotFoundError, ValueError):
             pass
+    # The system zone by its IANA name, so it keeps daylight saving: a bare
+    # astimezone() offset is fixed (AEDT stays +11 in July), which would put
+    # the alert Auto mode on the wrong side of the close all winter.
+    real = os.path.realpath("/etc/localtime")
+    if "zoneinfo/" in real:
+        try:
+            return ZoneInfo(real.split("zoneinfo/", 1)[1])
+        except (ZoneInfoNotFoundError, ValueError):
+            pass
     return datetime.now().astimezone().tzinfo
 
 

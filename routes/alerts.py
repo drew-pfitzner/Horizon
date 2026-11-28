@@ -12,13 +12,18 @@ from flask import Blueprint, request, jsonify
 from db import get_db, get_setting, set_setting
 from signals import DEFAULTS as SIGNAL_DEFAULTS, PARAM_BOUNDS
 import alert_job
+import alert_schedule
 import watch_sync
 import notify
 
 bp = Blueprint("alerts", __name__)
 
-_ALERT_SETTINGS = ("ntfy_server", "ntfy_topic", "alert_enabled", "alert_check_time",
-                   "alert_research_max_months", "alert_catchup_days")
+_ALERT_SETTINGS = ("ntfy_server", "ntfy_topic", "ntfy_click_url", "alert_enabled",
+                   "alert_all_quiet", "alert_research_max_months",
+                   "alert_catchup_days")
+# Spec §5 timing: stored cleaned by alert_schedule.clean().
+_TIMING_KEYS = {"alert_when": "when", "alert_offset_min": "offset",
+                "alert_up_by": "up_by"}
 
 
 def _clean_signal(raw):
@@ -70,14 +75,30 @@ def list_watches():
 
 # ─────────────────────────── settings ───────────────────────────
 
+def _timing(cfg=None):
+    """The timing settings plus the next check they produce, in ET (the
+    browser shows it in the device zone, named by `local_tz`)."""
+    cfg = cfg or alert_job.schedule_config()
+    at, mode = alert_job.next_check(cfg=cfg)
+    return {
+        "alert_when": cfg["when"],
+        "alert_offset_min": cfg["offset"],
+        "alert_up_by": cfg["up_by"],
+        "next_check_at": at.isoformat() if at else None,
+        "next_check_mode": mode,
+        "local_tz": alert_job.local_zone_name(),
+    }
+
+
 @bp.route("/settings", methods=["GET"])
 def get_settings():
     return jsonify({"success": True, "data": {
         "ntfy_server": get_setting("ntfy_server", "https://ntfy.sh"),
         "ntfy_topic": get_setting("ntfy_topic", ""),
+        "ntfy_click_url": get_setting("ntfy_click_url", ""),
         "alert_enabled": get_setting("alert_enabled", False),
-        "alert_check_time": get_setting("alert_check_time", "16:20"),
-        "next_check_at": alert_job.next_check_at().isoformat(),
+        "alert_all_quiet": bool(get_setting("alert_all_quiet", False)),
+        **_timing(),
         "alert_research_max_months": watch_sync.max_research_months(),
         "alert_catchup_days": alert_job.catchup_days(),
         "signal": _clean_signal(get_setting("alert_signal", None)),
@@ -91,9 +112,9 @@ def put_settings():
     for key in _ALERT_SETTINGS:
         if key in body:
             val = body[key]
-            if key == "alert_enabled":
+            if key in ("alert_enabled", "alert_all_quiet"):
                 val = bool(val)
-            elif key == "ntfy_topic":
+            elif key in ("ntfy_topic", "ntfy_click_url"):
                 val = (val or "").strip()
             elif key == "alert_research_max_months":
                 try:
@@ -108,9 +129,26 @@ def put_settings():
                 except (TypeError, ValueError):
                     continue
             set_setting(key, val)
+    if any(k in body for k in _TIMING_KEYS):
+        cfg = alert_job.schedule_config()
+        cfg.update({short: body[k] for k, short in _TIMING_KEYS.items() if k in body})
+        cfg = alert_schedule.clean(cfg)
+        for k, short in _TIMING_KEYS.items():
+            set_setting(k, cfg[short])
     if "signal" in body:
         set_setting("alert_signal", _clean_signal(body["signal"]))
     return jsonify({"success": True})
+
+
+@bp.route("/timing-preview", methods=["GET"])
+def timing_preview():
+    """Next check for unsaved timing values, so Settings can show
+    "Next alert: Mon 7:45 am Sydney (before close)" as you change them."""
+    cfg = alert_job.schedule_config()
+    for k, short in _TIMING_KEYS.items():
+        if request.args.get(k) not in (None, ""):
+            cfg[short] = request.args.get(k)
+    return jsonify({"success": True, "data": _timing(alert_schedule.clean(cfg))})
 
 
 # ─────────────────────────── log + runs ───────────────────────────

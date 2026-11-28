@@ -9,10 +9,15 @@ Design goals (see ALERTS_PLAN.md):
   * Bar-date dedupe: a signal fires at most once per (ticker, direction); stored
     bar dates prevent re-firing across restarts.
   * Single-flight: the timer and a manual "Check now" can't overlap.
-  * Provisional slot: a check time before the close also evaluates today's
-    still-open bar at its live price and pushes any edge marked provisional.
-    The finished bar is checked as usual on the next run; a provisional push
-    that held is not sent again (see _check_open_bar()).
+  * Timing (spec §5, alert_schedule.py): Before close / After close / Auto,
+    an offset from the NYSE close, on the NYSE calendar (market_calendar.py):
+    no runs on holidays, early closes at 13:00.
+  * Before close: the slot also evaluates today's still-open bar at its live
+    price and pushes any edge marked provisional. A follow-up after the close
+    sends a short message only if one of those did not hold; the finished bar
+    is then checked as usual and a provisional push that held is not resent.
+  * One push per run: every action goes into a single ntfy message
+    (notify.push_summary), logged per ticker in alert_log.
 
 Reuses the sm_job background-thread + ring-buffer pattern.
 """
@@ -25,11 +30,12 @@ from zoneinfo import ZoneInfo
 from db import get_db, get_setting, set_setting
 from prices import fetch_history
 from signals import evaluate
-from notify import push_signal, action_for
+from notify import action_for, format_item, push_summary, push_quiet
+import alert_schedule
+import market_calendar as cal
 import watch_sync
 
 ET = ZoneInfo("America/New_York")
-MARKET_CLOSE_HOUR = 16  # 4pm ET; today's bar isn't final before this
 DEFAULT_CATCHUP_DAYS = 2  # US business days; see catchup_days()
 _MAX_LOG_LINES = 200
 _SNAPSHOT_WORKERS = 6  # parallel price fetches for the read-only snapshot
@@ -83,18 +89,16 @@ def _now_et():
     return datetime.now(ET)
 
 
-def _slot_is_provisional():
-    """True when alert_check_time falls before the close, so the daily slot
-    runs while today's bar is still open."""
-    hh, mm = _check_time()
-    return (hh, mm) < (MARKET_CLOSE_HOUR, 0)
+def _session_open(now_et):
+    """True before today's close (13:00 on an early-close day)."""
+    return now_et < cal.session_close(now_et)
 
 
 def _completed_bars(bars, now_et):
     """Drop today's in-progress bar (before the ET close) so we never evaluate
     an unfinished daily candle. Weekends/holidays have no today-bar → no-op."""
     if bars and bars[-1]["date"] == now_et.strftime("%Y-%m-%d") \
-            and now_et.hour < MARKET_CLOSE_HOUR:
+            and _session_open(now_et):
         return bars[:-1]
     return bars
 
@@ -172,65 +176,85 @@ def _sent_provisionally(db, ticker, bar_date, direction):
     ).fetchone() is not None
 
 
-def _note_unconfirmed(db, ticker, series, after, directions):
-    """Job-log line for each provisional push whose bar has now closed without
-    the signal. Nothing is sent — by now the session it was for is over — but
-    it's the answer to "did that early BUY hold?"."""
-    closed = {s["date"]: s for s in series if s["date"] > after}
+def _review_provisional(db, ticker, series, max_age):
+    """Settle this ticker's provisional pushes whose bar has now closed.
+
+    Returns (held_ids, faded): alert_log ids whose signal held at the close,
+    and dicts for those that faded. A faded one gets a short "did not hold"
+    line in the next push; the caller marks `followup` once that is sent, so
+    it's said once. One older than the catch-up window is just closed off."""
+    closed = {s["date"]: s for s in series}
     if not closed:
-        return
+        return [], []
+    latest = series[-1]["date"]
     rows = db.execute(
-        "SELECT bar_date, signal_dir, action FROM alert_log WHERE ticker = ? "
-        "AND ok = 1 AND provisional = 1 AND bar_date > ?", (ticker, after),
+        "SELECT id, bar_date, signal_dir, action FROM alert_log WHERE ticker = ? "
+        "AND ok = 1 AND provisional = 1 AND followup IS NULL", (ticker,),
     ).fetchall()
+    held, faded = [], []
     for r in rows:
         bar = closed.get(r["bar_date"])
-        if r["signal_dir"] in directions and bar \
-                and not bar["buy" if r["signal_dir"] == "BUY" else "sell"]:
+        if not bar:
+            continue
+        if bar["buy" if r["signal_dir"] == "BUY" else "sell"]:
+            held.append(r["id"])
+            _append(f"{ticker}: provisional {r['action']} @ {r['bar_date']} "
+                    "held at the close")
+        elif _business_days_between(r["bar_date"], latest) > max_age:
+            _mark_followup(db, [r["id"]], "expired")
+        else:
+            faded.append({"id": r["id"], "ticker": ticker, "action": r["action"],
+                          "bar_date": r["bar_date"]})
             _append(f"{ticker}: provisional {r['action']} @ {r['bar_date']} "
                     "did not hold at the close")
+    return held, faded
+
+
+def _mark_followup(db, ids, value):
+    for i in ids:
+        db.execute("UPDATE alert_log SET followup = ? WHERE id = ?", (value, i))
+
+
+def _item(*, ticker, bucket, kind, direction, bar, from_bar=None,
+          provisional=False):
+    return {"ticker": ticker, "bucket": bucket, "kind": kind,
+            "direction": direction, "action": action_for(bucket, direction),
+            "bar_date": bar["date"], "price": bar["close"],
+            "rsi": bar.get("rsi"), "d": bar.get("d"),
+            "from_bar": from_bar, "provisional": provisional}
 
 
 def _check_open_bar(db, *, ticker, bucket, kind, bars, now_et, signal_params,
                     directions):
-    """Provisional pass over today's still-open bar. Returns (fired, failed).
+    """Provisional pass over today's still-open bar. Returns the actions due.
 
-    Pushes an edge on that bar at its live price, marked provisional. The
+    An edge on that bar is pushed at its live price, marked provisional. The
     watermark is left alone: the bar isn't final, so the next run evaluates it
     again once it has closed. If the signal held, _already_sent() finds this
     push and nothing goes out twice; if it formed only in the last minutes, the
     next run pushes it as an ordinary catch-up from that close."""
     today = now_et.strftime("%Y-%m-%d")
-    if not bars or bars[-1]["date"] != today or now_et.hour >= MARKET_CLOSE_HOUR:
-        return 0, 0
+    if not bars or bars[-1]["date"] != today or not _session_open(now_et):
+        return []
     bar = evaluate(bars, kind=kind, params=signal_params)[-1]
-    fired = failed = 0
+    out = []
     for direction in directions:
         if not bar["buy" if direction == "BUY" else "sell"]:
             continue
-        action = action_for(bucket, direction)
         if _already_sent(db, ticker, today, direction):
             continue
-        ok, err, title, body = push_signal(
-            bucket, kind, direction, ticker, bar["close"],
-            rsi=bar["rsi"], d=bar["d"], provisional=True)
-        _log(db, ticker=ticker, bucket=bucket, action=action,
-             direction=direction, kind=kind, bar_date=today,
-             price=bar["close"], message=f"{title} — {body}",
-             ok=ok, error=err, provisional=True)
-        if ok:
-            fired += 1
-            _append(f"{ticker}: {action} @ {today} — sent (provisional)")
-        else:
-            failed += 1
-            _append(f"{ticker}: {action} @ {today} — provisional send failed: {err}")
-    return fired, failed
+        out.append(_item(ticker=ticker, bucket=bucket, kind=kind,
+                         direction=direction, bar=bar, provisional=True))
+    return out
 
 
 def _check_closed_bars(db, *, ticker, bucket, kind, bars, last_checked,
                        signal_params, max_age, directions, session_open=False):
-    """Push the latest edge among completed bars past the watermark, then
-    advance it. Returns (fired, failed).
+    """The latest edge among completed bars past the watermark.
+
+    Returns {items, held, faded}: the actions due (sent by the caller in the
+    run's one push, which then advances the watermark to bars[-1] if it went
+    out) and the provisional pushes this ticker's newly closed bars settle.
 
     `session_open`: today's bar is still trading, so even the latest completed
     bar is yesterday's — the push says which close it's from."""
@@ -239,21 +263,20 @@ def _check_closed_bars(db, *, ticker, bucket, kind, bars, last_checked,
     # Only bars newer than the watermark are eligible (catch-up window).
     eligible = [s for s in series if s["date"] > last_checked]
 
-    _note_unconfirmed(db, ticker, series, last_checked, directions)
-    fired = failed = 0
-    send_failed = False
+    held, faded = _review_provisional(db, ticker, series, max_age)
+    items = []
     for direction in directions:
         key = "buy" if direction == "BUY" else "sell"
         hits = [s for s in eligible if s[key]]
         if not hits:
             continue
         sig = hits[-1]  # only the latest edge in the window
-        action = "ADD" if (bucket == "HELD" and direction == "BUY") else direction
+        action = action_for(bucket, direction)
         age = _business_days_between(sig["date"], latest_bar)
 
         # Past the catch-up window: too old to act on, so note it and
-        # send nothing. The watermark still advances below, which is
-        # what stops it resurfacing on every later run.
+        # send nothing. The watermark still advances, which is what stops
+        # it resurfacing on every later run.
         if age > max_age:
             _append(f"{ticker}: {action} @ {sig['date']} — stale "
                     f"({age} business day{'' if age == 1 else 's'} old), skipped")
@@ -261,48 +284,117 @@ def _check_closed_bars(db, *, ticker, bucket, kind, bars, last_checked,
 
         # Belt and braces over the watermark — see _already_sent().
         if _already_sent(db, ticker, sig["date"], direction):
-            if _sent_provisionally(db, ticker, sig["date"], direction):
+            if not _sent_provisionally(db, ticker, sig["date"], direction):
+                _append(f"{ticker}: {action} @ {sig['date']} — already sent, skipped")
+            elif not held:
                 _append(f"{ticker}: {action} @ {sig['date']} — held at the close "
                         "(sent provisionally)")
-            else:
-                _append(f"{ticker}: {action} @ {sig['date']} — already sent, skipped")
             continue
 
-        ok, err, title, body = push_signal(
-            bucket, kind, direction, ticker, sig["close"],
-            rsi=sig["rsi"], d=sig["d"],
-            from_bar=sig["date"] if (age or session_open) else None)
-        _log(db, ticker=ticker, bucket=bucket, action=action,
-             direction=direction, kind=kind, bar_date=sig["date"],
-             price=sig["close"], message=f"{title} — {body}",
-             ok=ok, error=err)
-        if ok:
-            fired += 1
-            _append(f"{ticker}: {action} @ {sig['date']} — sent")
-        else:
-            failed += 1
-            send_failed = True
-            _append(f"{ticker}: {action} @ {sig['date']} — send failed: {err}")
-
-    # Advance the watermark only if delivery succeeded; a failed push
-    # (ntfy down / topic not set) is retried on the next run, and since
-    # we only ever fire the latest hit in the window it won't pile up.
-    if not send_failed:
-        _set_checked(db, ticker, latest_bar)
-    return fired, failed
+        items.append(_item(
+            ticker=ticker, bucket=bucket, kind=kind, direction=direction, bar=sig,
+            from_bar=sig["date"] if (age or session_open) else None))
+    return {"items": items, "held": held, "faded": faded}
 
 
-def run_checks(provisional=False):
-    """Evaluate every active watch and push any due signals. Returns a summary
-    dict. Safe to call concurrently — a second caller gets a 'busy' result.
+def _fx(rates, frm, to):
+    """Same lookup as utils.js fxRate: direct pair, else the inverse."""
+    frm, to = (frm or "USD").upper(), (to or "USD").upper()
+    if frm == to:
+        return 1.0
+    rates = rates or {}
+    e = rates.get(f"{frm}_{to}") or {}
+    if e.get("rate"):
+        return float(e["rate"])
+    inv = rates.get(f"{to}_{frm}") or {}
+    if inv.get("rate"):
+        return 1 / float(inv["rate"])
+    return None
 
-    `provisional` (the daily slot, when it's set before the close) also checks
-    today's still-open bar — see _check_open_bar()."""
+
+def _summary_context(db):
+    """What the summary push needs to say "A$163" and "lot 3, 2.0% room":
+    today's lot size from the latest market check, and each open position as
+    a % of the stored portfolio value. Anything unknown is left out."""
+    port = get_setting("portfolio", {}) or {}
+    try:
+        value = float(port.get("value") or 0)
+    except (TypeError, ValueError):
+        value = 0.0
+    ccy = (port.get("currency") or "AUD").upper()
+    row = db.execute("SELECT position_size_pct FROM market_check "
+                     "ORDER BY date DESC LIMIT 1").fetchone()
+    lot_pct = row["position_size_pct"] if row else None
+    ctx = {"ccy": ccy, "lot_pct": lot_pct,
+           "lot_base": value * lot_pct / 100 if value and lot_pct else None,
+           "cap_pct": float(get_setting("max_position_pct", 5.0) or 5.0),
+           "positions": {}}
+    rates = get_setting("fx_rates", {}) or {}
+    agg = {}
+    for t in db.execute("SELECT ticker, entry_price, shares, entry_fee, currency "
+                        "FROM trades WHERE exit_date IS NULL").fetchall():
+        if not t["entry_price"] or not t["shares"]:
+            continue
+        a = agg.setdefault(t["ticker"], {"cost": 0.0, "shares": 0.0, "gross": 0.0,
+                                          "fx": _fx(rates, t["currency"], ccy)})
+        gross = t["entry_price"] * t["shares"]
+        a["gross"] += gross
+        a["cost"] += gross + (t["entry_fee"] or 0)
+        a["shares"] += t["shares"]
+    for ticker, a in agg.items():
+        ctx["positions"][ticker] = {
+            "avg_entry": a["gross"] / a["shares"],
+            "pct": (a["cost"] * a["fx"] / value * 100) if (a["fx"] and value) else None,
+        }
+    return ctx
+
+
+def _send_run(db, items, faded, held, *, checked, quiet_ok):
+    """The run's one push, then its bookkeeping. Returns (fired, failed, ok).
+
+    Every action is logged under its own ticker with the push's outcome, so
+    the dedupe guard and the bell see them exactly as before; a failed push
+    leaves `ok = 0` rows that never count as a delivery."""
+    _mark_followup(db, held, "held")
+    if not items and not faded:
+        if quiet_ok and get_setting("alert_all_quiet", False):
+            ok, err = push_quiet(checked)
+            _append("All quiet — sent" if ok else f"All quiet — send failed: {err}")
+        return 0, 0, True
+    ctx = _summary_context(db)
+    ok, err, title, body = push_summary(items, ctx, faded)
+    for it in items:
+        _log(db, ticker=it["ticker"], bucket=it["bucket"], action=it["action"],
+             direction=it["direction"], kind=it["kind"], bar_date=it["bar_date"],
+             price=it["price"], message=f"{title} — {format_item(it, ctx)}",
+             ok=ok, error=err, provisional=it["provisional"])
+        tag = " (provisional)" if it["provisional"] else ""
+        _append(f"{it['ticker']}: {it['action']} @ {it['bar_date']} — "
+                + (f"sent{tag}" if ok else f"send failed: {err}"))
+    if ok:
+        _mark_followup(db, [f["id"] for f in faded], "faded")
+        return len(items), 0, True
+    if not items:
+        _append(f"Did-not-hold notice failed: {err}")
+    return 0, max(1, len(items)), False
+
+
+def run_checks(provisional=False, scheduled=False):
+    """Evaluate every active watch and push any due signals, all in one
+    message. Returns a summary dict. Safe to call concurrently — a second
+    caller gets a 'busy' result.
+
+    `provisional` (the before-close slot) also checks today's still-open bar —
+    see _check_open_bar(). `scheduled` (a timed slot, not boot catch-up or
+    Check now) lets a run with nothing to say send the optional "all quiet"."""
     if not _run_lock.acquire(blocking=False):
         return {"busy": True}
     _set(status="running", started_at=datetime.utcnow().isoformat() + "Z",
          finished_at=None, error=None)
     now_et = _now_et()
+    if not cal.known_year(now_et.year):
+        _append(f"No NYSE calendar for {now_et.year}: treating every weekday as a "
+                "full session (extend market_calendar.py)")
     signal_params = get_setting("alert_signal", None)
     max_age = catchup_days()
     fired, failed, checked = 0, 0, 0
@@ -315,6 +407,8 @@ def run_checks(provisional=False):
                 "WHERE active = 1 ORDER BY ticker"
             ).fetchall()
 
+            items, faded, held = [], [], []
+            marks = {}          # ticker → bar the watermark moves to
             for w in watches:
                 ticker, bucket, kind = w["ticker"], w["bucket"], w["kind"]
                 last_checked = w["last_checked_bar"]
@@ -346,21 +440,35 @@ def run_checks(provisional=False):
                     continue
 
                 if latest_bar > last_checked:
-                    f, x = _check_closed_bars(
+                    got = _check_closed_bars(
                         db, ticker=ticker, bucket=bucket, kind=kind, bars=bars,
                         last_checked=last_checked, signal_params=signal_params,
                         max_age=max_age, directions=directions,
                         session_open=provisional and session_open)
-                    fired += f
-                    failed += x
+                    items += got["items"]
+                    faded += got["faded"]
+                    held += got["held"]
+                    marks[ticker] = latest_bar
 
                 if provisional and session_open:
-                    f, x = _check_open_bar(
+                    items += _check_open_bar(
                         db, ticker=ticker, bucket=bucket, kind=kind,
                         bars=open_bars, now_et=now_et,
                         signal_params=signal_params, directions=directions)
-                    fired += f
-                    failed += x
+
+            f, x, ok = _send_run(db, items, faded, held, checked=checked,
+                                 quiet_ok=scheduled)
+            fired += f
+            failed += x
+            # Advance a watermark unless that ticker's closed-bar action failed
+            # to send: a failed push (ntfy down / topic not set) is retried on
+            # the next run, and since only the latest hit in the window is ever
+            # sent it won't pile up.
+            unsent = set() if ok else {i["ticker"] for i in items
+                                       if not i["provisional"]}
+            for ticker, bar in marks.items():
+                if ticker not in unsent:
+                    _set_checked(db, ticker, bar)
 
         summary = {"checked": checked, "fired": fired, "failed": failed,
                    "at": now_et.isoformat()}
@@ -378,6 +486,45 @@ def run_checks(provisional=False):
         return {"error": str(e), "checked": checked, "fired": fired}
     finally:
         _set(finished_at=datetime.utcnow().isoformat() + "Z")
+        _run_lock.release()
+
+
+def run_followup():
+    """After the close on a before-close day: settle the provisional pushes.
+
+    Only says something if one did NOT hold (one short message for all of
+    them). Sends no new signal and moves no watermark: a signal that formed
+    only at the close goes out with the next slot as a catch-up, tagged with
+    its close, exactly as it would have without the follow-up."""
+    if not _run_lock.acquire(blocking=False):
+        return {"busy": True}
+    now_et = _now_et()
+    signal_params = get_setting("alert_signal", None)
+    max_age = catchup_days()
+    try:
+        with get_db() as db:
+            rows = db.execute(
+                "SELECT DISTINCT a.ticker, w.kind FROM alert_log a "
+                "JOIN alert_watch w ON w.ticker = a.ticker "
+                "WHERE a.ok = 1 AND a.provisional = 1 AND a.followup IS NULL"
+            ).fetchall()
+            held, faded = [], []
+            for r in rows:
+                bars, _ = fetch_history(r["ticker"])
+                bars = _completed_bars(bars, now_et) if bars else []
+                if not bars:
+                    continue
+                series = evaluate(bars, kind=r["kind"], params=signal_params)
+                h, f = _review_provisional(db, r["ticker"], series, max_age)
+                held += h
+                faded += f
+            _send_run(db, [], faded, held, checked=len(rows), quiet_ok=False)
+        _append(f"Follow-up: {len(held)} held, {len(faded)} did not hold")
+        return {"held": len(held), "faded": len(faded)}
+    except Exception as e:
+        _append(f"Follow-up ERROR: {e}")
+        return {"error": str(e)}
+    finally:
         _run_lock.release()
 
 
@@ -500,11 +647,11 @@ def _snapshot_age_hours():
     return (datetime.utcnow() - at).total_seconds() / 3600
 
 
-def _daily_run():
-    """The scheduled slot: a full check when alerts are on (which refreshes the
+def _daily_run(provisional=False):
+    """The scheduled check: a full run when alerts are on (which refreshes the
     snapshot itself), otherwise just the snapshot so Signal now stays current."""
     if get_setting("alert_enabled", False):
-        run_checks(provisional=_slot_is_provisional())
+        run_checks(provisional=provisional, scheduled=True)
         return
     try:
         refresh_snapshot()
@@ -512,42 +659,56 @@ def _daily_run():
         _append(f"Signal-now snapshot failed: {e}")
 
 
+def _run_slot(kind):
+    if kind == "followup":
+        if get_setting("alert_enabled", False):
+            run_followup()
+        return
+    _daily_run(provisional=(kind == "provisional"))
+
+
 # ─────────────────────────── scheduler thread ───────────────────────────
 
-def _check_time():
-    """alert_check_time (ET) as (hour, minute); 16:20 if unset or garbled."""
-    hhmm = get_setting("alert_check_time", "16:20") or "16:20"
-    try:
-        hh, mm = (int(x) for x in hhmm.split(":"))
-        if 0 <= hh < 24 and 0 <= mm < 60:
-            return hh, mm
-    except (ValueError, AttributeError):
-        pass
-    return 16, 20
+def local_zone():
+    """The device's zone (HORIZON_TZ / TZ), shared with update_job."""
+    from update_job import _zone
+    return _zone()
 
 
-def _next_check_delay(now_et):
-    """Seconds until the next occurrence of alert_check_time (ET)."""
-    hh, mm = _check_time()
-    target = now_et.replace(hour=hh, minute=mm, second=0, microsecond=0)
-    if target <= now_et:
-        target += timedelta(days=1)
-    return max(1.0, (target - now_et).total_seconds())
+def local_zone_name():
+    from update_job import _zone_name
+    return _zone_name(local_zone())
+
+
+def schedule_config():
+    """The §5 timing settings, cleaned. Before step 4 the slot was a raw ET
+    time (`alert_check_time`); until `alert_when` is saved, one before 16:00
+    reads as Before close and anything else as After close."""
+    when = get_setting("alert_when", None)
+    if not when:
+        legacy = alert_schedule.parse_hhmm(get_setting("alert_check_time", "16:20"))
+        when = "before" if (legacy.hour, legacy.minute) < (16, 0) else "after"
+    return alert_schedule.clean({
+        "when": when,
+        "offset": get_setting("alert_offset_min", alert_schedule.DEFAULT_OFFSET),
+        "up_by": get_setting("alert_up_by", alert_schedule.DEFAULT_UP_BY),
+    })
+
+
+def next_check(now_et=None, cfg=None):
+    """The next scheduled check (not the follow-up) as (aware ET datetime,
+    'before' | 'after'), on NYSE trading days only, or (None, None)."""
+    now_et = now_et or datetime.now(ET)
+    slot = alert_schedule.next_slot(now_et, cfg or schedule_config(), local_zone(),
+                                    include_followup=False)
+    if not slot:
+        return None, None
+    return slot[0], alert_schedule.mode_of(slot[1])
 
 
 def next_check_at(now_et=None):
-    """When the daily slot next runs on a trading weekday, as an aware ET
-    datetime. The scheduler wakes every day, but a Saturday or Sunday slot has no
-    new bar to push, so the answer the app shows ("next alert") skips them. NYSE
-    holidays are not skipped yet (step 4 of the spec brings the calendar)."""
-    now_et = now_et or datetime.now(ET)
-    hh, mm = _check_time()
-    target = now_et.replace(hour=hh, minute=mm, second=0, microsecond=0)
-    if target <= now_et:
-        target += timedelta(days=1)
-    while target.weekday() >= 5:
-        target += timedelta(days=1)
-    return target
+    """When the daily check next runs, as an aware ET datetime."""
+    return next_check(now_et)[0]
 
 
 def _loop():
@@ -560,13 +721,20 @@ def _loop():
         if age is None or age > 20:
             _daily_run()
     while not _stop.is_set():
-        delay = _next_check_delay(datetime.now(ET))
-        # Wake at least hourly so a mid-day settings change (check time / enable)
+        now = datetime.now(ET)
+        slot = alert_schedule.next_slot(now, schedule_config(), local_zone())
+        if not slot:
+            if _stop.wait(3600):
+                break
+            continue
+        at, kind = slot
+        delay = max(1.0, (at - now).total_seconds())
+        # Wake at least hourly so a mid-day settings change (timing / enable)
         # is picked up without waiting a full day.
         if _stop.wait(min(delay, 3600)):
             break
         if delay <= 3600:
-            _daily_run()
+            _run_slot(kind)
 
 
 def start_scheduler():

@@ -1,5 +1,5 @@
 import { get, put, post, api, fmtDateTime } from "../utils.js";
-import { fmtLocalWhen } from "../ui.js";
+import { fmtNextAlert } from "../ui.js";
 
 const INDICATORS = [
   { key: "rsi",        label: "RSI",                hint: "≤ low = LOW position size · &lt; mid = MED · ≥ mid = HIGH" },
@@ -47,7 +47,14 @@ export const Settings = {
       fxMessage: null,
       fxMessageClass: "",
       ntfyNext: null,
-      ntfy: { ntfy_server: "https://ntfy.sh", ntfy_topic: "", alert_enabled: false, alert_check_time: "16:20", alert_catchup_days: 2 },
+      ntfy: { ntfy_server: "https://ntfy.sh", ntfy_topic: "", ntfy_click_url: "", alert_enabled: false,
+              alert_all_quiet: false, alert_when: "after", alert_offset_min: 15, alert_up_by: "07:00",
+              alert_catchup_days: 2 },
+      alertModes: [
+        { value: "before", label: "Before close" },
+        { value: "after", label: "After close" },
+        { value: "auto", label: "Auto" },
+      ],
       savingNtfy: false,
       testingNtfy: false,
       ntfyMessage: null,
@@ -467,13 +474,23 @@ export const Settings = {
       try {
         const s = await get("/api/alerts/settings");
         this.ntfy = {
-          ntfy_server: s.ntfy_server, ntfy_topic: s.ntfy_topic,
-          alert_enabled: s.alert_enabled, alert_check_time: s.alert_check_time,
+          ntfy_server: s.ntfy_server, ntfy_topic: s.ntfy_topic, ntfy_click_url: s.ntfy_click_url || "",
+          alert_enabled: s.alert_enabled, alert_all_quiet: !!s.alert_all_quiet,
+          alert_when: s.alert_when, alert_offset_min: s.alert_offset_min, alert_up_by: s.alert_up_by,
           alert_catchup_days: s.alert_catchup_days,
         };
-        this.ntfyNext = s.next_check_at || null;
+        this.ntfyNext = s;
       } catch (e) { console.error(e); }
     },
+    // Preview the next alert for the unsaved timing values (spec §5).
+    async previewTiming() {
+      const q = new URLSearchParams({
+        alert_when: this.ntfy.alert_when, alert_offset_min: this.ntfy.alert_offset_min ?? "",
+        alert_up_by: this.ntfy.alert_up_by || "",
+      });
+      try { this.ntfyNext = await get(`/api/alerts/timing-preview?${q}`); } catch (e) { /* keep the last one */ }
+    },
+    setAlertWhen(v) { this.ntfy.alert_when = v; this.previewTiming(); },
     async saveNtfy() {
       this.savingNtfy = true;
       this.ntfyMessage = null;
@@ -779,15 +796,36 @@ export const Settings = {
             <input type="text" v-model="ntfy.ntfy_topic" placeholder="horizon-<long-random>">
           </div>
           <div class="field">
-            <label>Daily check time (US/Eastern)</label>
-            <input type="text" v-model="ntfy.alert_check_time" placeholder="16:20" style="max-width: 8rem;">
-            <span v-if="ntfyNext" class="live-source" style="color: var(--text)">Next check: <strong>{{ fmtLocalWhen(ntfyNext) }}</strong> your time</span>
+            <label>Open Horizon on tap (Tailscale address)</label>
+            <input type="text" v-model="ntfy.ntfy_click_url" placeholder="http://100.x.x.x:5001">
+            <span class="text-muted live-source">Tapping a push opens the Alerts tab here. Blank = tap does nothing.</span>
+          </div>
+          <div class="field">
+            <label>When</label>
+            <div class="seg" role="radiogroup" aria-label="Alert timing">
+              <button v-for="m in alertModes" :key="m.value" type="button" role="radio"
+                      :aria-checked="ntfy.alert_when === m.value ? 'true' : 'false'"
+                      :class="{ on: ntfy.alert_when === m.value }" @click="setAlertWhen(m.value)">{{ m.label }}</button>
+            </div>
             <span class="text-muted live-source">
-              After 16:00 the check runs on the day's closing bar. Before 16:00 (e.g. 15:30) it also checks
-              the bar still trading at its live price and sends any signal as <em>provisional</em>, so there's
-              time to act before the bell. It can still fade by the close. The next check confirms it
-              without sending it twice.
+              Measured from the NYSE close (13:00 on early-close days; no alert on market holidays).
+              <strong>Before close</strong> checks the bar still trading at its live price and marks pushes
+              <em>provisional</em>; a short message follows after the close only if one did not hold.
+              <strong>After close</strong> sends confirmed signals only. <strong>Auto</strong> goes before the
+              close when that lands at or after "usually up by", otherwise after.
             </span>
+          </div>
+          <div class="field">
+            <label>Offset (minutes from the close)</label>
+            <input type="number" min="1" max="120" v-model.number="ntfy.alert_offset_min" @change="previewTiming" style="max-width: 8rem;">
+          </div>
+          <div class="field" v-if="ntfy.alert_when === 'auto'">
+            <label>Usually up by (your time)</label>
+            <input type="time" v-model="ntfy.alert_up_by" @change="previewTiming" style="max-width: 8rem;">
+          </div>
+          <div class="field" v-if="ntfyNext && ntfyNext.next_check_at">
+            <span class="live-source" style="color: var(--text)">Next alert:
+              <strong>{{ fmtNextAlert(ntfyNext.next_check_at, ntfyNext.next_check_mode, ntfyNext.local_tz) }}</strong></span>
           </div>
           <div class="field">
             <label>Catch-up window (business days)</label>
@@ -800,6 +838,9 @@ export const Settings = {
         </div>
         <label class="check-inline">
           <input type="checkbox" v-model="ntfy.alert_enabled"> Alerts enabled
+        </label>
+        <label class="check-inline">
+          <input type="checkbox" v-model="ntfy.alert_all_quiet"> Send "all quiet" when there's nothing to do
         </label>
         <div class="toolbar">
           <button class="btn-primary" :disabled="savingNtfy" @click="saveNtfy">
@@ -924,5 +965,5 @@ export const Settings = {
       </div>
     </div>
   `,
-  setup() { return { fmtLocalWhen, fmtDateTime }; },
+  setup() { return { fmtNextAlert, fmtDateTime }; },
 };

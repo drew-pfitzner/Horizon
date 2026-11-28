@@ -145,3 +145,20 @@ export function fmtLocalWhen(iso, timeZone) {
     .replace(/\s?([ap])\.?m\.?/i, (_, x) => ` ${x.toLowerCase()}m`);
   return `${day}, ${time}`;
 }
+
+// "Mon 30 Nov, 7:45 am Sydney (before close)": the next alert (spec §5) on the
+// box's own clock, named by its zone's city. An unknown zone falls back to the
+// device's zone, unnamed.
+export function fmtNextAlert(iso, mode, timeZone) {
+  let when = null;
+  let city = "";
+  try {
+    when = fmtLocalWhen(iso, timeZone || undefined);
+    if (timeZone && timeZone.includes("/")) city = " " + timeZone.split("/").pop().replace(/_/g, " ");
+  } catch (e) {
+    when = fmtLocalWhen(iso);
+  }
+  if (!when) return null;
+  const note = mode === "before" ? " (before close)" : mode === "after" ? " (after close)" : "";
+  return `${when}${city}${note}`;
+}

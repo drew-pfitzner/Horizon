@@ -82,8 +82,9 @@ the tab that owns it, and every card is a way through to that tab.
 
 - **Gate banner**: tone icon badge (green check / amber warn / red stop / grey
   clock), headline, then risk · A$/lot · cap. It also holds a **next alert** box
-  from `/api/alerts/settings` → `next_check_at` (see below), saying whether the
-  slot runs before or after the close, or that push alerts are off.
+  from `/api/alerts/settings` → `next_check_at` / `next_check_mode` (see below),
+  saying whether the slot runs before or after the close, or that push alerts
+  are off.
 - **Tiles**:
   - **Invested**: a ring against the 40–60% band. Open trades' cost × fx ÷
     portfolio, with `bandNote` text such as "8 pts under band".
@@ -197,11 +198,14 @@ docker compose down             # Stop
 - **Data paths:** All DB/config paths accept env vars (`HORIZON_DB_PATH`, `SMART_MONEY_DB_PATH`, `SMART_MONEY_DIR`) for flexibility between dev/Docker
 - **Docker context:** Build context is `Horizon/` itself; single `requirements.txt` installs both Horizon and smart_money deps
 - **Flask debug:** Set `FLASK_DEBUG=0` in Docker so auto-reloader doesn't kill background threads; defaults to `1` (true) locally
-- **Schedulers:** four daemon threads, all started in `app.py` behind the `WERKZEUG_RUN_MAIN` guard so the dev reloader doesn't double them — `alert_job` (daily signal check), `sm_job` (weekly 13F update), `market_data_job` (daily market-check fill), `update_job` (nightly app update). Each wakes at most hourly so a settings change lands without waiting out the full interval, and each catches up on boot if the box was off through its slot
+- **Schedulers:** four daemon threads, all started in `app.py` behind the `WERKZEUG_RUN_MAIN` guard so the dev reloader doesn't double them — `alert_job` (daily signal check + before-close follow-up, on the NYSE calendar), `sm_job` (weekly 13F update), `market_data_job` (daily market-check fill), `update_job` (nightly app update). Each wakes at most hourly so a settings change lands without waiting out the full interval, and each catches up on boot if the box was off through its slot
 - **Alerts watch lists are derived** (`watch_sync.sync()`, run on every list read, check and "Signal now"): open trades → Held (kind from strategy), latest research per ticker with TRADE/INVEST → Buy (kind from decision), skipping research older than `alert_research_max_months` (default 6, 0 = no limit; set on the Alerts tab). Nothing is added/removed by hand. Dropped tickers are soft-deleted; one that returns after more than 7 days has its watermark cleared so it re-arms instead of pushing an old catch-up signal.
 - **Alerts dedupe:** each watch carries a `last_checked_bar` watermark; a ticker with a NULL watermark is *armed* at the current bar and fires nothing (no stale back-fill). Removing a watch is therefore a **soft delete** (`active = 0`) — a hard delete dropped the watermark, so remove/re-add re-armed the ticker and swallowed the signal in progress. Re-adding revives the same row.
 - **Alerts catch-up window** (`alert_catchup_days`, default 2, set on the Alerts settings card): for boxes that aren't on 24/7. The boot run already evaluates every bar past the watermark, but unbounded that means a machine off for a month pushes a month-old edge. A signal more than N **US business days** older than the latest completed bar is logged as `stale` and skipped, and the watermark still advances so it never resurfaces. Weekends don't age a signal — a Friday close is one business day old on Monday, which is the case this exists for; market holidays do count (erring toward "too old" beats pushing something you can't act on). `0` = only the most recent completed bar. A catch-up push that isn't from the latest bar carries `· from Fri 11 Sep close` in the body so it can't be read as today's.
-- **Alerts provisional slot** (`alert_check_time` before 16:00 ET): the daily slot then runs `run_checks(provisional=True)`, which also evaluates today's still-open bar at its live price (`_check_open_bar`) and pushes any edge with `provisional, before the close` in the body, logged with `alert_log.provisional = 1`. The watermark stays at the last *completed* bar, so the next run checks that bar again once it has closed: if the signal held, `_already_sent` finds the provisional row and nothing is resent (job log: "held at the close"); if it faded, the job log says "did not hold" and nothing is sent; if it only formed at the close, it's pushed then as a catch-up tagged `from <day> close`. Boot catch-up and "Check now" never run provisionally. A slot of 16:00 or later behaves exactly as before. Caveat: the volume filter compares a partial day's volume with the 10-bar MA, so it under-reads intraday.
+- **Alert timing (spec §5, `alert_schedule.py`)**: Settings → Alert Notifications → **When** = Before close / After close / Auto (`alert_when`), **Offset** minutes from the close (`alert_offset_min`, default 15, 1–120), **Usually up by** (`alert_up_by`, device-local, default 07:00, Auto only). Every slot is the NYSE close in America/New_York ± offset, from `market_calendar.py`, so DST on both sides is zoneinfo's job. Auto picks *before* when close − offset on the device clock (`HORIZON_TZ`/`TZ`, else `/etc/localtime`'s IANA name — a bare `astimezone()` offset froze DST) is at or after up-by; in Sydney that's before the close Nov–Mar (close 08:00) and after it in winter (06:00). Until `alert_when` is saved, the legacy `alert_check_time` seeds it (< 16:00 → before). `GET /api/alerts/timing-preview` gives the next slot for unsaved values; Settings shows "Mon 30 Nov, 7:45 am Sydney (before close)" (`fmtNextAlert`).
+- **NYSE calendar (`market_calendar.py`)**: a per-year table of holidays and 13:00 early closes (2025–2028). **Extend it each year**; a missing year falls back to weekdays-only and the job log says so. No runs on holidays; an early-close day's slots and `_completed_bars` use 13:00. The catch-up window still counts holidays as business days (unchanged).
+- **Before close** (`provisional` slot): `run_checks(provisional=True)` also evaluates today's still-open bar at its live price (`_check_open_bar`); those items are tagged `(provisional)` and logged with `alert_log.provisional = 1`. The watermark stays at the last *completed* bar. A **follow-up** slot at close + offset runs `run_followup()`: it settles each unsettled provisional row (`alert_log.followup` = `held` / `faded` / `expired`) and sends one short "did not hold" message only if something faded, moving no watermark and sending no new signal. If the box missed the follow-up, the next normal run includes the "did not hold" line instead (said once). On the next slot a held signal is found by `_already_sent` and not resent; one that formed only at the close goes out as a catch-up tagged `from <day> close`. Boot catch-up and "Check now" never run provisionally. Caveat: the volume filter compares a partial day's volume with the 10-bar MA, so it under-reads intraday.
+- **One push per run** (`notify.push_summary`): every action is one line of a single ntfy message, e.g. `BUY MNST A$163 · ADD NFLX lot 3 (A$163, 0.5% room) · SELL DECK 2 lots +6.1%`. `alert_job._summary_context` supplies A$/lot (latest market check × stored portfolio), each open position's % of portfolio (cost × `fx_rates`) and weighted entry; anything unknown is just left out. Title `Horizon: N actions` (+ `(before close)`), priority 4 if a SELL/EXIT is in it. Each action is still its own `alert_log` row with the push's outcome, so dedupe and the bell are unchanged; a failed push holds the watermark of every ticker with a closed-bar action in it. Quiet run: nothing, unless `alert_all_quiet` is on (scheduled slots only, never boot/Check now). **Tap** opens `<ntfy_click_url>/#/alerts` via ntfy's `Click` header (set the Tailscale address in Settings).
 - **Alerts never double-send:** beyond the watermark, every push is checked against `alert_log` for an existing `ok = 1` row on the same (ticker, `bar_date`, `signal_dir`). The watermark normally makes a repeat impossible, but it can be lost — watch_sync clears it when a dropped ticker returns after a week, a restored backup can be behind — and `alert_log` is the record of what the phone actually received, so it gets the last word.
 - **Alerts "Signal now"** (`GET /api/alerts/now` → `alert_job.current_state()`): read-only snapshot of every active watch at the latest closed bar, ignoring the watermark and sending nothing. Reports the edge on that bar plus the most recent signal in the 2y window, tagged `sent` / `missed` (watermark was already past it) / `stale` (older than the catch-up window, so the next check would skip it too) / `pending`, with `business_days_old`. Use it when an expected alert never arrived — a normal check can't tell you, since an armed or already-fired ticker is silent by design.
 - **Signal now is persisted** (`alert_job.refresh_snapshot()` → setting `alert_snapshot = {at, rows}`). Every `run_checks()` stores it at the end, reusing the bars it already fetched (taken after the sends commit, so this run's pushes read `sent`); the daily slot refreshes it even with push alerts off; `GET /now` (Refresh) recomputes and stores. The tab reads `GET /api/alerts/snapshot` on mount, so it opens filled in with no network. The card is collapsed by default (`horizon.alerts.nowOpen` in `localStorage`) with a one-line header summary — count, latest signal, as-of time — and sorts by last-signal date (newest first, no-signal rows last) or by ticker.
@@ -274,10 +278,10 @@ catch the next one.
 - `env(safe-area-inset-*)` padding under the top bar, tab bar, sticky action bar
   and sheets/modals.
 
-**`next_check_at`** (`alert_job.next_check_at()`, on `GET /api/alerts/settings`):
-the next daily slot as an aware ET datetime, skipping Saturday and Sunday. NYSE
-holidays come with step 4. Home and Settings show it in the device's own zone
-via `fmtLocalWhen` ("Tue 1 Dec, 8:20 am").
+**`next_check_at`** (`alert_job.next_check()`, on `GET /api/alerts/settings` with
+`next_check_mode` = before/after and `local_tz`): the next check (not the
+follow-up) as an aware ET datetime, on NYSE trading days only. Home shows it via
+`fmtLocalWhen` ("Tue 1 Dec, 8:20 am"), Settings via `fmtNextAlert`.
 
 ## Importing from the broker (`ibkr_import.py`, `routes/trade_import.py`)
 
@@ -443,7 +447,7 @@ hand also works, but the next CSV that touches that position will re-derive the
 columns the importer owns (entry/exit dates, prices, share count, fees) — notes,
 strategy and sector are never overwritten.
 
-**Tests**: `venv/bin/python -m unittest discover -s tests -t .` — 93 cases across
+**Tests**: `venv/bin/python -m unittest discover -s tests -t .` — 116 cases across
 the importer, the alert catch-up and sizing (`tests/test_sizing.py`: lot tier,
 Tiered fees, Account Summary NAV). The importer's cover re-imports, overlapping
 windows, both import orders, scale-ins, sell-outs, partial exits in both shapes,
@@ -451,7 +455,12 @@ adoption of hand-logged rows, delete-and-rebuild, each question, and the Activit
 Statement (Order rows only, per-block commissions, NAV extraction and its
 fallback). `tests/test_signal_catchup.py` covers the alert window: a weekend-old
 signal pushed, an out-of-window one skipped with the watermark still advancing, a
-duplicate refused, and a failed send left to retry. `tests/test_ui.py` (step 3)
+duplicate refused, and a failed send left to retry. `tests/test_signal_delivery.py` (step 4) covers the
+calendar (holidays, early closes, the Sydney close through both DSTs), Before/After/Auto
+slots, the summary line, the Click header, one push per run, the failed-push
+watermark, all quiet, and the follow-up. Test modules that touch the DB must sort
+after `test_ibkr_import.py` (it sets `HORIZON_DB_PATH` outright; the others
+`setdefault`). `tests/test_ui.py` (step 3)
 covers the following:
 - It compiles every view template and the `#app` frame with the vendored prod
   Vue (`tests/js/compile_views.mjs`).

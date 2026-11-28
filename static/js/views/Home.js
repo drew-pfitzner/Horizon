@@ -69,8 +69,7 @@ export const Home = {
       const s = this.alertSettings;
       if (!s || !s.next_check_at) return null;
       const when = fmtLocalWhen(s.next_check_at);
-      const [hh] = String(s.alert_check_time || "16:20").split(":").map(Number);
-      const note = hh < 16 ? "before the close" : "after the close";
+      const note = s.next_check_mode === "before" ? "before the close" : "after the close";
       return { when, note: s.alert_enabled ? note : "push alerts are off" };
     },
 

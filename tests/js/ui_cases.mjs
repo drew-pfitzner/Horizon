@@ -31,4 +31,6 @@ console.log(JSON.stringify({
   icons_missing: ui.NAV.filter(n => !ui.ICONS[n.icon]).map(n => n.icon),
   when: ui.fmtLocalWhen("2026-11-30T16:20:00-05:00", "Australia/Sydney"),
   when_bad: [ui.fmtLocalWhen(null), ui.fmtLocalWhen("garbage")],
+  next_alert: ui.fmtNextAlert("2026-11-30T15:45:00-05:00", "before", "Australia/Sydney"),
+  next_alert_after: ui.fmtNextAlert("2026-11-30T16:15:00-05:00", "after", "America/New_York"),
 }));

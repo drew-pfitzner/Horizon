@@ -137,7 +137,8 @@ class CatchupTest(unittest.TestCase):
         self.assertEqual(summary["fired"], 1)
         self.assertEqual(len(self.sent), 1)
         title, body = self.sent[0]
-        self.assertEqual(title, "Horizon BUY: AAPL")
+        self.assertEqual(title, "Horizon: 1 action")
+        self.assertTrue(body.startswith("BUY AAPL"))
         # Not the latest close, so the body says which bar it came from.
         self.assertIn("from Fri 11 Sep close", body)
         self.assertEqual(self.watermark(), MON)
@@ -261,11 +262,14 @@ class CatchupTest(unittest.TestCase):
             return [dict(r) for r in db.execute(
                 "SELECT bar_date, provisional FROM alert_log WHERE ok = 1").fetchall()]
 
-    def test_slot_before_the_close_is_provisional(self):
+    def test_legacy_check_time_seeds_the_timing_mode(self):
+        # Until alert_when is saved, the old raw ET slot decides it.
         dbmod.set_setting("alert_check_time", "15:30")
-        self.assertTrue(alert_job._slot_is_provisional())
+        self.assertEqual(alert_job.schedule_config()["when"], "before")
         dbmod.set_setting("alert_check_time", "16:20")
-        self.assertFalse(alert_job._slot_is_provisional())
+        self.assertEqual(alert_job.schedule_config()["when"], "after")
+        dbmod.set_setting("alert_when", "auto")
+        self.assertEqual(alert_job.schedule_config()["when"], "auto")
 
     def test_provisional_run_pushes_the_open_bar(self):
         self.watch(last_checked=THU)
@@ -315,10 +319,16 @@ class CatchupTest(unittest.TestCase):
         self.at(TUE_0900)
         alert_job.run_checks(provisional=True)
 
-        self.assertEqual(len(self.sent), 1)
+        # The follow-up never ran (box off), so the next run says it instead.
+        self.assertEqual(len(self.sent), 2)
+        self.assertIn("BUY AAPL did not hold", self.sent[1][1])
         self.assertEqual(self.watermark(), MON)
         self.assertTrue(any("did not hold" in line
                             for line in alert_job.get_state()["output"]))
+
+        # Said once: a third run sends nothing more.
+        alert_job.run_checks(provisional=True)
+        self.assertEqual(len(self.sent), 2)
 
     def test_signal_formed_at_the_close_arrives_next_slot_with_its_date(self):
         self.watch(last_checked=THU)
