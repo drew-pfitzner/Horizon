@@ -327,4 +327,4 @@ Exceptions: step 2's prompt says to stop for approval after publishing the mock-
 ## Open items
 
 - **Which Horizon instance is live:** this Mac's `data/horizon.db` has only 2 trades and no fills, and its nightly auto-update is failing (`cannot run ssh`). Confirm before relying on local trade data. IBKR (connector or statement) is the source of truth for trades.
-- **ntfy:** the user needs to install the ntfy app and choose a topic (step 4).
+- **ntfy:** app and topic already set up on the live instance. Still to do there: set **Open Horizon on tap** (`ntfy_click_url`, the Tailscale address) in Settings → Alert Notifications.
