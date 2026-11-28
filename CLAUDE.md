@@ -112,6 +112,12 @@ instant.
 - **Fetch live data** button fills all six; or turn on the daily auto-fill in Settings
 - Persists for the day; update if changed
 - Notes field for context
+- **Lot % by account size** (`lot_pct()` in `routes/market_check.py`, read by
+  `compute_gate`): the risk level picks a column, the stored `portfolio` value
+  picks the table — under 20,000 (AUD) LOW/MED/HIGH = 2 / 1.5 / 1%, at or above
+  it 1 / 0.75 / 0.5%. An unset (0) portfolio sizes as small. The % is stamped on
+  the day's row when it's saved, so a NAV change crossing 20k shows from the next
+  save. Cap stays `max_position_pct` (5%).
 
 ### Research
 - Checklist template (fundamentals + technicals)
@@ -310,8 +316,7 @@ that isn't a Buy or a Sell. Dividends are surfaced as a notice, since one on a
 ticker with no position on file usually means you hold it outside Horizon.
 
 **Commission** comes from the CSV per fill, so imported trades carry IBKR's
-actual charge rather than the `commission_pct` estimate the hand-entry form
-falls back to.
+actual charge rather than the Tiered estimate the hand-entry form falls back to.
 
 **It asks rather than guesses.** Three cases stop for a decision and block Apply
 until answered:
@@ -338,7 +343,7 @@ forced: a single section can change its columns partway down (the Trades section
 emits a Stocks block with `Comm/Fee`, then a Forex block with `Comm in AUD`), so
 `_split_sections` returns a **list of (header, rows) blocks per section**, each
 read with its own column map. Folding them onto one header silently mis-read the
-commission of every stock fill — it fell back to the `commission_pct` estimate
+commission of every stock fill — it fell back to the commission estimate
 and looked plausible. `DataDiscriminator` is honoured too: only `Order` rows are
 fills, never the SubTotal/Total restatements.
 
@@ -361,14 +366,31 @@ hand also works, but the next CSV that touches that position will re-derive the
 columns the importer owns (entry/exit dates, prices, share count, fees) — notes,
 strategy and sector are never overwritten.
 
-**Tests**: `venv/bin/python -m unittest discover -s tests -t .` — 56 cases across
-the importer and the alert catch-up. The importer's cover re-imports, overlapping
+**Tests**: `venv/bin/python -m unittest discover -s tests -t .` — 75 cases across
+the importer, the alert catch-up and sizing (`tests/test_sizing.py`: lot tier,
+Tiered fees, Account Summary NAV). The importer's cover re-imports, overlapping
 windows, both import orders, scale-ins, sell-outs, partial exits in both shapes,
 adoption of hand-logged rows, delete-and-rebuild, each question, and the Activity
 Statement (Order rows only, per-block commissions, NAV extraction and its
 fallback). `tests/test_signal_catchup.py` covers the alert window: a weekend-old
 signal pushed, an out-of-window one skipped with the watermark still advancing, a
 duplicate refused, and a failed send left to retry.
+
+**Live NAV from the connector.** `CLAUDE_PROMPT` also asks for
+`get_account_summary`, emitted as an `Account Summary,Header,net_liquidation,currency`
+section. `_portfolio_from_summary()` reads it (dated today) and it takes priority
+over a statement's NAV, so a phone paste refreshes the portfolio value the same
+way a statement does (same card, same **Update on apply** tick).
+
+**Commission estimate = IBKR Tiered** (`fees.py`, setting `commission_tiered`,
+Settings → Brokerage Commission). Per order: US$0.0035/share, US$0.35 minimum,
+capped at 1% of trade value (the cap wins on a tiny fractional order), plus
+~US$0.0002/share exchange/regulatory fees. It's only the fallback, for a
+hand-logged trade with a blank fee (`routes/trades._fee(price, shares, stored)`)
+or a file fill with no commission column (`ibkr_import._sum_commission`).
+`Trades.js resolveFee` mirrors it for the form preview. It replaced the flat
+`commission_pct = 1.0`, which `init_db` now deletes; the account moved from IBKR
+Fixed to Tiered on 2026-11-28.
 
 ## Live market data (`market_data.py`)
 

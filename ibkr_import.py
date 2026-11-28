@@ -42,6 +42,8 @@ from collections import defaultdict
 from datetime import date, datetime
 from zoneinfo import ZoneInfo
 
+from fees import tiered_commission
+
 # Share quantities are fractional and arrive as float text, so "flat" has to be
 # a tolerance rather than == 0.
 QTY_EPS = 1e-6
@@ -343,6 +345,29 @@ def _account_from_statement(sections, fills):
     return _field(sections, "Account Information", "account", "account id")
 
 
+def _portfolio_from_summary(sections):
+    """Net liquidation from the connector paste's Account Summary section
+    (`get_account_summary`), which is live, so it's dated today:
+
+        Account Summary,Header,net_liquidation,currency
+        Account Summary,Data,10895.36,AUD
+    """
+    for header, rows in sections.get("Account Summary", []):
+        keys = [_norm_key(h) for h in header]
+        idx = next((keys.index(k) for k in ("netliquidation", "netliquidationvalue", "nav")
+                    if k in keys), None)
+        if idx is None:
+            continue
+        cur_idx = keys.index("currency") if "currency" in keys else None
+        for row in rows:
+            value = _num(_cell(row, idx))
+            if value is not None and value > 0:
+                currency = _cell(row, cur_idx).upper() if cur_idx is not None else ""
+                return {"value": value, "currency": currency or None,
+                        "as_of": date.today().isoformat()}
+    return None
+
+
 def _portfolio_from_statement(sections, period_end):
     """What the account was worth at the end of the statement.
 
@@ -357,6 +382,10 @@ def _portfolio_from_statement(sections, period_end):
     when the file carries neither — a Transaction History report or a Flex
     Query, typically, which say nothing about what the account is worth.
     """
+    live = _portfolio_from_summary(sections)
+    if live:
+        return live
+
     currency = (_field(sections, "Account Information", "base currency")
                 or _field(sections, "Summary", "base currency") or "").upper() or None
 
@@ -562,16 +591,16 @@ def _wavg(pairs):
     return sum(q * p for q, p in pairs) / total_qty
 
 
-def _sum_commission(fills, commission_pct):
+def _sum_commission(fills, fee_schedule=None):
     """Total commission for one side. IBKR states it per fill; if a file omits
-    the column we fall back to Horizon's configured rate, the same way the
-    hand-entry form does."""
+    the column we fall back to the IBKR Tiered estimate (fees.py), the same way
+    the hand-entry form does."""
     total = 0.0
     for f in fills:
         if f.get("commission") is not None:
             total += abs(f["commission"])
         else:
-            total += abs(f["qty"] * f["price"]) * commission_pct / 100
+            total += tiered_commission(f["qty"], f["price"], fee_schedule)
     return total
 
 
@@ -613,7 +642,7 @@ def _group_positions(fills):
     return groups
 
 
-def derive_rows(group, commission_pct, split_partial=True):
+def derive_rows(group, fee_schedule=None, split_partial=True):
     """Turn one position group into the 1–2 trade rows that represent it.
 
     Flat position   -> one closed row.
@@ -633,7 +662,7 @@ def derive_rows(group, commission_pct, split_partial=True):
     open_qty = bought - sold
 
     avg_entry = _wavg([(f["qty"], f["price"]) for f in buys])
-    entry_fee = _sum_commission(buys, commission_pct)
+    entry_fee = _sum_commission(buys, fee_schedule)
     entry_date = min(f["trade_date"] for f in buys)
     currency = buys[0]["currency"]
     description = next((f["description"] for f in buys if f["description"]), "")
@@ -651,7 +680,7 @@ def derive_rows(group, commission_pct, split_partial=True):
                      exit_date=None, exit_price=None, exit_fee=None)]
 
     avg_exit = _wavg([(f["qty"], f["price"]) for f in sells])
-    exit_fee = _sum_commission(sells, commission_pct)
+    exit_fee = _sum_commission(sells, fee_schedule)
     exit_date = max(f["trade_date"] for f in sells)
 
     if open_qty <= QTY_EPS:                   # flat: one closed row
@@ -911,7 +940,7 @@ def _diff(current, derived):
     return out
 
 
-def build_plan(parsed, existing_trades, known_fill_keys, commission_pct=1.0,
+def build_plan(parsed, existing_trades, known_fill_keys, fee_schedule=None,
                resolutions=None):
     """Work out what this file would change, without changing anything.
 
@@ -1009,7 +1038,7 @@ def build_plan(parsed, existing_trades, known_fill_keys, commission_pct=1.0,
             key = f"{ticker}:{idx}"
             choice = resolutions.get(key) or {}
             actions.append(_plan_group(ticker, key, group, group_new, choice,
-                                       commission_pct, period, trade_index,
+                                       fee_schedule, period, trade_index,
                                        by_import_key))
 
     # A skip row per ticker is noise when something else on that ticker moved.
@@ -1135,7 +1164,7 @@ def position_key(ticker, group):
     return f"{ticker}|sell|{min(f['trade_date'] for f in group['sells'])}"
 
 
-def _plan_group(ticker, key, group, group_new, choice, commission_pct, period,
+def _plan_group(ticker, key, group, group_new, choice, fee_schedule, period,
                 trade_index, by_import_key):
     """Decide what one position group means for the trade log."""
     pkey = position_key(ticker, group)
@@ -1189,7 +1218,7 @@ def _plan_group(ticker, key, group, group_new, choice, commission_pct, period,
                 "source": "resolved", "row": -3,
             }
             filled = {"buys": [synthetic], "sells": group["sells"], "qty": 0.0}
-            rows = derive_rows(filled, commission_pct)
+            rows = derive_rows(filled, fee_schedule)
             return dict(base, action="create", reason="Entry supplied by you.",
                         targets=[{"slot": r["slot"], "trade_id": None,
                                   "derived": _public(r), "diff": _diff(None, r)}
@@ -1238,7 +1267,7 @@ def _plan_group(ticker, key, group, group_new, choice, commission_pct, period,
     partial = sold > QTY_EPS and (bought - sold) > QTY_EPS
     split = choice.get("mode") != "reduce"
 
-    rows = derive_rows(group, commission_pct, split_partial=split)
+    rows = derive_rows(group, fee_schedule, split_partial=split)
     if not rows:
         return dict(base, action="skip", reason="Nothing to record.")
 

@@ -15,9 +15,10 @@ DEFAULT_SETTINGS = {
     "sec_identity": "",
     "portfolio": {"value": 0, "currency": "AUD"},
     "max_position_pct": 5.0,
-    # Broker commission as a % of trade value, charged per side. IBKR's
-    # fractional-share fills come in at almost exactly 1.0%.
-    "commission_pct": 1.0,
+    # IBKR Tiered, per order: per-share commission with a minimum, capped at a
+    # % of trade value, plus exchange/regulatory fees. See fees.py.
+    "commission_tiered": {"per_share": 0.0035, "minimum": 0.35,
+                          "max_pct": 1.0, "fees_per_share": 0.0002},
     "fx_rates": {},
     # Alerts
     "ntfy_server": "https://ntfy.sh",
@@ -228,11 +229,13 @@ def init_db():
                 "INSERT OR IGNORE INTO settings (key, value) VALUES (?, ?)",
                 (k, json.dumps(v)),
             )
+        # Replaced by commission_tiered (IBKR Tiered, fees.py).
+        db.execute("DELETE FROM settings WHERE key = 'commission_pct'")
         _add_column_if_missing(db, "alert_watch", "last_checked_bar", "TEXT")
         # 1 = pushed off today's still-open bar by a pre-close check slot.
         _add_column_if_missing(db, "alert_log", "provisional", "INTEGER DEFAULT 0")
 
-        # Commission. NULL means "derive it from commission_pct"; a stored number
+        # Commission. NULL means "estimate it (IBKR Tiered, fees.py)"; a stored number
         # (including 0) is an explicit override.
         _add_column_if_missing(db, "trades", "exit_fee", "REAL")
         if _add_column_if_missing(db, "trades", "entry_fee", "REAL"):

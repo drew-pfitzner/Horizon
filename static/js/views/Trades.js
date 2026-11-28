@@ -26,7 +26,7 @@ export const Trades = {
       portfolioMsg: null,
       portfolioMsgClass: "",
       maxPositionPct: 5,
-      commissionPct: 1.0,
+      commission: { per_share: 0.0035, minimum: 0.35, max_pct: 1.0, fees_per_share: 0.0002 },
       fxRates: {},
     };
   },
@@ -78,7 +78,7 @@ export const Trades = {
     },
     formEntryFee() {
       if (this.formEntryNotional == null) return null;
-      return this.resolveFee(this.formEntryNotional, this.form.entry_fee);
+      return this.resolveFee(Number(this.form.entry_price), Number(this.form.shares), this.form.entry_fee);
     },
     formExitNotional() {
       const p = Number(this.form.exit_price), s = Number(this.form.shares);
@@ -87,7 +87,7 @@ export const Trades = {
     },
     formExitFee() {
       if (this.formExitNotional == null) return null;
-      return this.resolveFee(this.formExitNotional, this.form.exit_fee);
+      return this.resolveFee(Number(this.form.exit_price), Number(this.form.shares), this.form.exit_fee);
     },
     // What the position actually cost — commission included, matching the basis
     // the server uses for ROI.
@@ -157,16 +157,19 @@ export const Trades = {
     },
     async loadCommission() {
       try {
-        const c = await get("/api/settings/commission-pct");
-        if (c != null) this.commissionPct = Number(c);
+        const c = await get("/api/settings/commission");
+        if (c) this.commission = c;
       } catch (e) { console.error(e); }
     },
-    // Mirrors _fee() in routes/trades.py: an explicit value wins, otherwise the
-    // commission rate applies to the notional.
-    resolveFee(notional, stored) {
+    // Mirrors _fee() in routes/trades.py and fees.tiered_commission: an
+    // explicit value wins, otherwise the IBKR Tiered estimate for the order.
+    resolveFee(price, shares, stored) {
       if (stored !== null && stored !== undefined && stored !== "" && !isNaN(stored)) return Number(stored);
-      if (!notional) return 0;
-      return Math.abs(notional) * this.commissionPct / 100;
+      const q = Math.abs(Number(shares) || 0), value = q * Math.abs(Number(price) || 0);
+      if (!q || !value) return 0;
+      const c = this.commission;
+      const base = Math.min(Math.max(q * c.per_share, c.minimum), value * c.max_pct / 100);
+      return base + q * c.fees_per_share;
     },
     async loadFx() {
       try { this.fxRates = await get("/api/settings/fx-rates") || {}; } catch (e) { console.error(e); }
@@ -197,7 +200,7 @@ export const Trades = {
       const fx = this.fxRate(t.currency || "USD", this.portfolio.currency);
       if (fx == null) return null;
       const notional = t.entry_price * t.shares;
-      const cost = notional + this.resolveFee(notional, t.entry_fee);
+      const cost = notional + this.resolveFee(t.entry_price, t.shares, t.entry_fee);
       return (cost * fx) / this.portfolio.value * 100;
     },
     posCellClass(t) {
@@ -554,11 +557,11 @@ export const Trades = {
             </div>
             <div class="field">
               <label>Entry Fee
-                <span class="text-muted" style="font-weight: 400; font-size: .75rem;">— blank = {{ commissionPct }}%</span>
+                <span class="text-muted" style="font-weight: 400; font-size: .75rem;">— blank = IBKR Tiered estimate</span>
               </label>
               <input type="number" step="0.0001" v-model.number="form.entry_fee"
                      :placeholder="formEntryFee != null ? formEntryFee.toFixed(4) : 'auto'"
-                     title="Buy commission in trade currency. Leave blank to derive it from the commission % in Settings; enter 0 if the entry price already includes it.">
+                     title="Buy commission in trade currency. Leave blank to estimate it from the IBKR Tiered schedule in Settings; enter 0 if the entry price already includes it.">
             </div>
             <div class="field">
               <label>Exit Date</label>
@@ -570,11 +573,11 @@ export const Trades = {
             </div>
             <div class="field">
               <label>Exit Fee
-                <span class="text-muted" style="font-weight: 400; font-size: .75rem;">— blank = {{ commissionPct }}%</span>
+                <span class="text-muted" style="font-weight: 400; font-size: .75rem;">— blank = IBKR Tiered estimate</span>
               </label>
               <input type="number" step="0.0001" v-model.number="form.exit_fee"
                      :placeholder="formExitFee != null ? formExitFee.toFixed(4) : 'auto'"
-                     title="Sell commission in trade currency. Leave blank to derive it from the commission % in Settings.">
+                     title="Sell commission in trade currency. Leave blank to estimate it from the IBKR Tiered schedule in Settings.">
             </div>
           </div>
 

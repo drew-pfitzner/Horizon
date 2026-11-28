@@ -135,27 +135,32 @@ def put_max_position():
     return jsonify({"success": True, "data": v})
 
 
-@bp.route("/commission-pct", methods=["GET"])
-def get_commission_pct():
-    data = get_setting("commission_pct", DEFAULT_SETTINGS["commission_pct"])
-    return jsonify({"success": True, "data": data})
+@bp.route("/commission", methods=["GET"])
+def get_commission():
+    import fees
+    return jsonify({"success": True, "data": fees.schedule()})
 
 
-@bp.route("/commission-pct", methods=["PUT"])
-def put_commission_pct():
+@bp.route("/commission", methods=["PUT"])
+def put_commission():
+    """IBKR Tiered schedule used to estimate fees a trade doesn't state."""
+    import fees
     from routes.trades import recompute_all_pl, recompute_open_positions
-    p = request.get_json(force=True)
-    try:
-        v = float(p.get("value"))
-    except (TypeError, ValueError):
-        return jsonify({"success": False, "error": "value must be numeric"}), 400
-    if v < 0 or v > 10:
-        return jsonify({"success": False, "error": "value must be between 0 and 10"}), 400
-    set_setting("commission_pct", v)
-    # Every trade without an explicit fee override derives from this rate.
+    p = request.get_json(force=True) or {}
+    out = {}
+    for k in fees.TIERED_DEFAULT:
+        try:
+            v = float(p.get(k, fees.TIERED_DEFAULT[k]))
+        except (TypeError, ValueError):
+            return jsonify({"success": False, "error": f"{k} must be numeric"}), 400
+        if v < 0 or (k == "max_pct" and v > 10):
+            return jsonify({"success": False, "error": f"{k} out of range"}), 400
+        out[k] = v
+    set_setting("commission_tiered", out)
+    # Every trade without an explicit fee override derives from this schedule.
     recomputed = recompute_all_pl()
     recompute_open_positions()
-    return jsonify({"success": True, "data": {"value": v, "recomputed": recomputed}})
+    return jsonify({"success": True, "data": {**out, "recomputed": recomputed}})
 
 
 @bp.route("/fx-rates", methods=["GET"])

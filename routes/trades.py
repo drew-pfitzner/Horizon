@@ -2,29 +2,23 @@ from datetime import datetime, date
 from collections import defaultdict
 from flask import Blueprint, request, jsonify
 from db import get_db, get_setting
+import fees
+from fees import tiered_commission
 
 bp = Blueprint("trades", __name__)
 
 
-def commission_pct():
-    try:
-        return float(get_setting("commission_pct", 1.0))
-    except (TypeError, ValueError):
-        return 1.0
-
-
-def _fee(notional, stored):
-    """Resolve a commission. A stored value (including 0) wins; NULL derives the
-    fee from the configured commission %, which is how IBKR bills fractional
-    fills — a flat percentage of trade value, per side."""
+def _fee(price, shares, stored):
+    """Resolve a commission. A stored value (including 0) wins; NULL estimates
+    it from the IBKR Tiered schedule (fees.py) for that order's share count."""
     if stored is not None:
         try:
             return float(stored)
         except (TypeError, ValueError):
             pass
-    if not notional:
+    if not price or not shares:
         return 0.0
-    return round(abs(notional) * commission_pct() / 100, 4)
+    return tiered_commission(shares, price, fees.schedule())
 
 
 def _portfolio_pos_pct(entry_price, shares, currency, entry_fee=None):
@@ -44,7 +38,7 @@ def _portfolio_pos_pct(entry_price, shares, currency, entry_fee=None):
     fx = get_fx_rate((currency or "USD").upper(), base_cur)
     if fx is None:
         return None
-    cost = entry_price * shares + _fee(entry_price * shares, entry_fee)
+    cost = entry_price * shares + _fee(entry_price, shares, entry_fee)
     return round(cost * fx / base_val * 100, 2)
 
 
@@ -99,8 +93,8 @@ def _compute_pl(entry_price, shares, exit_price, entry_date, exit_date,
     gain — CTSH cleared $0.16 gross and settled at -$0.30 once fees landed."""
     if exit_price is None or entry_price is None or shares is None:
         return None, None, None, "HOLD"
-    cost = entry_price * shares + _fee(entry_price * shares, entry_fee)
-    proceeds = exit_price * shares - _fee(exit_price * shares, exit_fee)
+    cost = entry_price * shares + _fee(entry_price, shares, entry_fee)
+    proceeds = exit_price * shares - _fee(exit_price, shares, exit_fee)
     pl = proceeds - cost
     roi = (pl / cost * 100) if cost else 0.0
     days = None

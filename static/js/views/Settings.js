@@ -32,7 +32,7 @@ export const Settings = {
       sysMessage: null,
       sysMessageClass: "",
       maxPositionPct: 5,
-      commissionPct: 1.0,
+      commission: { per_share: 0.0035, minimum: 0.35, max_pct: 1.0, fees_per_share: 0.0002 },
       savingCommission: false,
       commissionMessage: null,
       commissionMessageClass: "",
@@ -329,16 +329,17 @@ export const Settings = {
       try {
         this.maxPositionPct = Number(await get("/api/settings/max-position-pct")) || 5;
         this.fxRates = await get("/api/settings/fx-rates") || {};
-        const c = await get("/api/settings/commission-pct");
-        if (c != null) this.commissionPct = Number(c);
+        const c = await get("/api/settings/commission");
+        if (c) this.commission = c;
       } catch (e) { console.error(e); }
     },
     async saveCommission() {
       this.savingCommission = true;
       this.commissionMessage = null;
       try {
-        const r = await put("/api/settings/commission-pct", { value: Number(this.commissionPct) });
-        this.commissionPct = Number(r.value);
+        const r = await put("/api/settings/commission", this.commission);
+        const { recomputed, ...sched } = r;
+        this.commission = sched;
         this.commissionMessage = `Saved · recalculated ${r.recomputed || 0} closed trades`;
         this.commissionMessageClass = "text-green";
       } catch (e) {
@@ -822,17 +823,24 @@ export const Settings = {
       </div>
 
       <div class="card">
-        <h3>Brokerage Commission</h3>
+        <h3>Brokerage Commission (IBKR Tiered)</h3>
         <p class="text-muted">
-          Commission charged per side, as a percent of trade value — IBKR bills fractional-share
-          fills at almost exactly 1%. It is deducted from both the buy and the sell when P/L and
-          ROI are worked out, so a trade that only cleared the spread shows up as the loss it is.
-          Any trade can override the figure with actual dollars in its Entry/Exit Fee fields.
-          Changing this recalculates every closed trade that hasn't been overridden.
+          Estimates the fee for any trade that doesn't state one: a per-share commission with a
+          minimum per order, capped at a % of trade value, plus exchange and regulatory fees per
+          share. Imported fills carry IBKR's actual charge and ignore this. It is deducted from
+          both the buy and the sell when P/L and ROI are worked out. Any trade can override it with
+          actual dollars in its Entry/Exit Fee fields. Saving recalculates every closed trade that
+          hasn't been overridden.
         </p>
-        <div class="toolbar">
-          <label style="margin: 0;">Commission %</label>
-          <input type="number" step="0.05" min="0" max="10" v-model.number="commissionPct" style="width: 100px;">
+        <div class="toolbar" style="flex-wrap: wrap;">
+          <label style="margin: 0;">US$/share</label>
+          <input type="number" step="0.0001" min="0" v-model.number="commission.per_share" style="width: 90px;">
+          <label style="margin: 0;">Min US$</label>
+          <input type="number" step="0.01" min="0" v-model.number="commission.minimum" style="width: 80px;">
+          <label style="margin: 0;">Max % of value</label>
+          <input type="number" step="0.05" min="0" max="10" v-model.number="commission.max_pct" style="width: 80px;">
+          <label style="margin: 0;">Fees US$/share</label>
+          <input type="number" step="0.0001" min="0" v-model.number="commission.fees_per_share" style="width: 90px;">
           <button class="btn-primary" :disabled="savingCommission" @click="saveCommission">
             {{ savingCommission ? "Saving..." : "Save" }}
           </button>

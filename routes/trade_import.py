@@ -15,7 +15,8 @@ from flask import Blueprint, request, jsonify
 
 import ibkr_import as imp
 from db import get_db, get_setting, set_setting
-from routes.trades import _compute_pl, _portfolio_pos_pct, commission_pct
+from routes.trades import _compute_pl, _portfolio_pos_pct
+import fees
 
 bp = Blueprint("trade_import", __name__)
 
@@ -60,7 +61,7 @@ def _plan_from_request(payload):
     trades, known, ledger = _load_context(tickers)
     parsed["ledger_fills"] = ledger
     plan = imp.build_plan(parsed, trades, known,
-                          commission_pct=commission_pct(),
+                          fee_schedule=fees.schedule(),
                           resolutions=payload.get("resolutions") or {})
     _annotate_portfolio(plan)
     return plan

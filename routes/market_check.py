@@ -59,9 +59,27 @@ def compute_gate(stl, vix, rsi, sto, s5fi, fg):
         _score(s5fi, s5_t["low"], s5_t["mid"]),
         _score(fg, fg_t["low"], fg_t["mid"]),
     )
-    table = {1: ("LOW", 2.0), 2: ("MED", 1.5), 3: ("HIGH", 1.0)}
-    level, pct = table[worst]
-    return crash_risk, level, pct
+    level = {1: "LOW", 2: "MED", 3: "HIGH"}[worst]
+    return crash_risk, level, lot_pct(level)
+
+
+# Course lot size, % of portfolio, by account size (portfolio currency, AUD).
+LOT_TIER_THRESHOLD = 20000
+LOT_PCT_SMALL = {"LOW": 2.0, "MED": 1.5, "HIGH": 1.0}
+LOT_PCT_LARGE = {"LOW": 1.0, "MED": 0.75, "HIGH": 0.5}
+
+
+def lot_pct(level, portfolio_value=None):
+    """Lot % for a risk level. Under 20,000 the course uses 2/1.5/1%; at or
+    above it 1/0.75/0.5%. Reads the stored `portfolio` value when not given;
+    an unset (0) portfolio sizes as a small account."""
+    if portfolio_value is None:
+        try:
+            portfolio_value = float((get_setting("portfolio") or {}).get("value") or 0)
+        except (TypeError, ValueError, AttributeError):
+            portfolio_value = 0.0
+    table = LOT_PCT_LARGE if portfolio_value >= LOT_TIER_THRESHOLD else LOT_PCT_SMALL
+    return table[level]
 
 
 def can_trade(crash_risk):

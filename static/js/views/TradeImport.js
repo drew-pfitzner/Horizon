@@ -12,16 +12,18 @@ import { post, fmtDate, fmtMoney, fmtShares } from "../utils.js";
 
 // What to ask Claude (with the IBKR connector on) for a paste-ready table. The
 // column names are the connector's own, so the parser maps them by alias.
-export const CLAUDE_PROMPT = `Using the Interactive Brokers connector, call all three of these:
+export const CLAUDE_PROMPT = `Using the Interactive Brokers connector, call all four of these:
 1. get_account_trades with period DAYS_90
 2. get_account_positions
 3. get_account_orders (working orders only)
+4. get_account_summary
 
-Give me the result as ONE CSV code block I can copy — nothing else. It has three sections. Write all three Header lines exactly as below, even if a section has no rows:
+Give me the result as ONE CSV code block I can copy — nothing else. It has four sections. Write all four Header lines exactly as below, even if a section has no rows:
 
 Trades,Header,trade_id,trade_time,symbol,company_name,sec_type,side,size,price,commission,currency
 Open Positions,Header,symbol,asset_class,position,average_price
 Working Orders,Header,order_time,symbol,side,quantity,amount,limit_price,status
+Account Summary,Header,net_liquidation,currency
 
 Each data row starts with its section name and "Data", e.g. "Trades,Data,..." — put each section's Data rows straight under its Header.
 
@@ -39,7 +41,10 @@ Open Positions:
 Working Orders:
 - Every order returned (these haven't filled yet). Take symbol and side from the description.
 - quantity = shares if the order is for shares; amount = the cash value if it's a cash order (e.g. "Buy 66 USD PNR" → amount 66). Leave the other one empty.
-- order_time exactly as returned.`;
+- order_time exactly as returned.
+
+Account Summary:
+- One row: net_liquidation and currency exactly as returned (e.g. Account Summary,Data,10895.36,AUD).`;
 
 const FIELD_LABELS = {
   entry_date: "Entry date", entry_price: "Entry price", shares: "Shares",
