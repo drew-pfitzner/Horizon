@@ -324,7 +324,7 @@ Exceptions: step 2's prompt says to stop for approval after publishing the mock-
   - **Final:** armed window 5, **volume 80%** (the user's call, best over 2016 → Nov 2026 in one run), **(a) no Value exit** (same SELL rule), **(b) no Swing stop**. Step 7's Pine uses these.
   - The grid's plateau rule had kept 90%. An invested cap and a loss time limit were tested and rejected by the user, to stay close to Terry's plan.
   - Out of sample (2024 → Nov 2026), chosen vs Terry ST vs SPY: CAGR 5.2% / 0.1% / 16.1%, max drawdown 23.3% / 9.9% / 19.0%, invested 96% / 33% / 100%.
-- [ ] **7. Pine:** both scripts to the final rules
+- [x] **7. Pine:** both scripts to the final rules (signals.py engine, Value/Swing, Quality, Auto risk, Tiered fees, lot table, 5% cap, profit-only SELL, EXIT). `tests/test_pine.py` runs the Pine engine lines against `signals.evaluate`.
 - [ ] **8. Research automation:** Terry PDF import, weekly Prefill job
 
 ## Open items

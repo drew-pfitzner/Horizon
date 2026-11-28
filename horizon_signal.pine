@@ -1,91 +1,124 @@
 //@version=5
-// Horizon Signal — single-chart version.
-// Mirrors the Technicals checklist in Horizon's Research view.
-// Setup: add to chart, then create alert: Condition = "Horizon Signal",
-//        "Any alert() function call", Once Per Bar Close.
+// Horizon Signal: the spec §3/§4 rules on one chart, matching signals.py.
+// One rule for every stock (no Trade/Invest split). Defaults are the
+// backtest's final values (spec §7, 2026-11-28): armed window 5, volume 80%,
+// no Value exit, no Swing stop.
+//
+// BUY edge, on the same daily close, all of:
+//   1. Armed: RSI closed below 35 on one of the last 5 bars, today included
+//   2. RSI above yesterday's (exactly 1 bar)
+//   3. Stoch %D < 20 and %K > %D
+//   4. Volume >= 80% of its 10-bar MA
+// SELL edge: RSI > 60 (55 when market risk is HIGH) and below yesterday's,
+//   and %D > 80 and %K < %D.
+// Edge-triggered: fires on the first bar the condition goes true.
+//
+// What an edge means (Horizon's alert_job.decide):
+//   BUY  -> "BUY" when not held; an ADD needs Value and room under the 5% cap.
+//           Value = close at or below the valuation (MOS) price, else Swing.
+//           Blocked on a NO TRADE day, and when Quality failed (not a Candidate).
+//   SELL -> "EXIT" when Quality failed (even at a loss), else "SELL", which
+//           Horizon only sends when the whole position is in profit after fees.
+//           The indicator doesn't know your position; horizon_strategy.pine does.
+//
+// Alerts: TradingView can only fire at bar close, so Horizon is the phone alert
+// source (spec §5). This is for the chart.
 indicator("Horizon Signal", overlay=true)
 
-// ───────────── Mode ─────────────
-mode     = input.string("Both",  "Alert on",  options=["Buy", "Sell", "Both"], group="Mode")
-buyKind  = input.string("Trade", "Buy kind",  options=["Trade", "Invest"], group="Mode",
-     tooltip="Trade entry: RSI < 35. Invest entry: RSI < 40.")
-sellKind = input.string("Trade", "Sell kind", options=["Trade", "Invest"], group="Mode",
-     tooltip="Trade exit: RSI > 55. Invest exit: RSI > 60.")
+// ───────────── Research ─────────────
+valuationPrice = input.float(0, "Valuation price (MOS)", minval=0, group="Research",
+     tooltip="The margin-of-safety value from Horizon's Valuation. Close at or below it = Value, above = Swing. 0 = no valuation (Swing, no adds).")
+qualityPassed  = input.bool(true, "Quality passed", group="Research",
+     tooltip="Candidate: 7 of 10 checklist points and no veto. Off = Written off: no buys, and a sell edge is an EXIT.")
 
-// ───────────── RSI ─────────────
-rsiLen       = input.int(14, "RSI length", minval=2, group="RSI")
-rsiTradeMax  = input.int(35, "Buy: RSI max (Trade)", group="RSI")
-rsiInvestMax = input.int(40, "Buy: RSI max (Invest)", group="RSI")
-rsiTrendBars = input.int(2,  "Buy: RSI rising bars", minval=0, group="RSI",
-     tooltip="0 = no RSI trend check. 1 = today's RSI > yesterday's. 2+ = N consecutive up bars (each > previous).")
-rsiSellMinT  = input.int(55, "Sell: RSI min (Trade)", group="RSI",
-     tooltip="Horizon Trade exit: RSI > 55 (preferably > 70).")
-rsiSellMinI  = input.int(60, "Sell: RSI min (Invest)", group="RSI",
-     tooltip="Horizon Invest exit: RSI > 60 (preferably > 70).")
+// ───────────── Market risk ─────────────
+riskMode = input.string("Auto", "Market risk", options=["Auto", "LOW", "MED", "HIGH"], group="Market",
+     tooltip="Auto scores S&P 500 RSI / Stoch %D, S5FI and Fear & Greed like Horizon's Market Check (worst one wins). HIGH lowers the sell RSI to 55.")
+fearGreed = input.int(-1, "Fear & Greed (manual, -1 = leave out)", minval=-1, maxval=100, group="Market",
+     tooltip="CNN Fear & Greed isn't in TradingView. Type today's value to include it in Auto.")
+gateMode = input.string("Auto", "Gate", options=["Auto", "CAN TRADE", "NO TRADE"], group="Market",
+     tooltip="NO TRADE blocks BUY and ADD. Auto: NO TRADE when VIX closes at or above 30. The St. Louis Fed index isn't checked here; set NO TRADE by hand when Horizon says so.")
 
-// ───────────── Stochastic ─────────────
-stoK       = input.int(14, "Stoch %K length", group="Stochastic")
-stoSmoothK = input.int(1,  "Stoch %K smoothing", group="Stochastic")
-stoD       = input.int(3,  "Stoch %D length", group="Stochastic")
-stoBuyMax  = input.int(20, "Buy: Stoch slow (%D) max", group="Stochastic")
-stoSellMin = input.int(80, "Sell: Stoch slow (%D) min", group="Stochastic")
+// ───────────── Rules (spec §3/§4) ─────────────
+rsiLen     = input.int(14, "RSI length", minval=2, group="Rules")
+armRsi     = input.int(35, "Buy: armed when RSI closed below", group="Rules")
+armWindow  = input.int(5,  "Buy: armed window (bars, today included)", minval=1, maxval=20, group="Rules")
+sellRsi    = input.int(60, "Sell: RSI above", group="Rules")
+sellRsiHi  = input.int(55, "Sell: RSI above (market risk HIGH)", group="Rules")
+stoK       = input.int(14, "Stoch %K length", group="Rules")
+stoSmoothK = input.int(1,  "Stoch %K smoothing", group="Rules")
+stoD       = input.int(3,  "Stoch %D length", group="Rules")
+stoBuyMax  = input.int(20, "Buy: Stoch %D below", group="Rules")
+stoSellMin = input.int(80, "Sell: Stoch %D above", group="Rules")
+useVolFilter = input.bool(true, "Buy: volume filter", group="Rules")
+volMaLen   = input.int(10, "Volume MA length", minval=1, group="Rules")
+volTolPct  = input.float(80, "Buy: volume at least % of MA", minval=10, maxval=200, group="Rules")
 
-// ───────────── Volume (Buy only) ─────────────
-useVolFilter = input.bool(true, "Buy: require volume > MA", group="Volume",
-     tooltip="Buy signal also requires current volume to exceed its moving average.")
-volMaLen     = input.int(10, "Volume MA length", minval=1, group="Volume")
+// ───────────── Market risk (Auto) ─────────────
+// Horizon's compute_gate: each indicator scores 1 (<= low), 2 (< mid) or 3; the worst wins.
+score(v, lo, mid) => na(v) ? 0 : v <= lo ? 1 : v < mid ? 2 : 3
+spxRsi = request.security("SP:SPX", "D", ta.rsi(close, 14))
+spxD   = request.security("SP:SPX", "D", ta.sma(ta.sma(ta.stoch(close, high, low, 14), 1), 3))
+s5fi   = request.security("INDEX:S5FI", "D", close)
+vix    = request.security("CBOE:VIX", "D", close)
+autoWorst = math.max(score(spxRsi, 30, 60), score(spxD, 20, 80), score(s5fi, 40, 70),
+     fearGreed < 0 ? 0 : score(fearGreed, 45, 55))
+riskLevel = riskMode != "Auto" ? riskMode : autoWorst == 3 ? "HIGH" : autoWorst == 1 ? "LOW" : "MED"
+noTrade   = gateMode == "NO TRADE" or (gateMode == "Auto" and not na(vix) and vix >= 30)
 
-// ───────────── Calculations ─────────────
-rsiBuyMax  = buyKind  == "Trade" ? rsiTradeMax : rsiInvestMax
-rsiSellMin = sellKind == "Trade" ? rsiSellMinT : rsiSellMinI
-
+// ───────────── Engine (signals.evaluate) ─────────────
 rsiVal = ta.rsi(close, rsiLen)
-rsiUp  = true
-if rsiTrendBars > 0
-    for i = 0 to rsiTrendBars - 1
-        rsiUp := rsiUp and (rsiVal[i] > rsiVal[i + 1])
-
-kRaw = ta.stoch(close, high, low, stoK)
-k    = ta.sma(kRaw, stoSmoothK)   // fast %K (smoothed)
-d    = ta.sma(k, stoD)            // slow %D
-
+kRaw   = ta.stoch(close, high, low, stoK)
+k      = ta.sma(kRaw, stoSmoothK)   // fast %K
+d      = ta.sma(k, stoD)            // slow %D
 volMa  = ta.sma(volume, volMaLen)
-volOk  = not useVolFilter or (volume > volMa)
 
-// State-based: fire on the first bar all conditions are simultaneously true.
-buyCond  = (rsiVal < rsiBuyMax)  and rsiUp and (d < stoBuyMax)  and (k > d) and volOk
-sellCond = (rsiVal > rsiSellMin) and              (d > stoSellMin) and (k < d)
+armed   = ta.lowest(rsiVal, armWindow) < armRsi
+rising  = rsiVal > rsiVal[1]
+falling = rsiVal < rsiVal[1]
+volOk   = not useVolFilter or (volume >= volMa * volTolPct / 100)
+sellMin = riskLevel == "HIGH" ? sellRsiHi : sellRsi
+
+buyCond  = armed and rising and d < stoBuyMax and k > d and volOk
+sellCond = rsiVal > sellMin and falling and d > stoSellMin and k < d
 
 buySig  = buyCond  and not buyCond[1]
 sellSig = sellCond and not sellCond[1]
 
-showBuy  = mode != "Sell"
-showSell = mode != "Buy"
+// ───────────── What the edge means ─────────────
+isValue  = valuationPrice > 0 and close <= valuationPrice
+buyLabel = isValue ? "BUY · Value" : "BUY · Swing"
+showBuy  = buySig and qualityPassed and not noTrade
+showSell = sellSig
+sellLabel = qualityPassed ? "SELL" : "EXIT"
 
-// ───────────── Debug (Data Window) ─────────────
-plot(rsiVal < rsiBuyMax ? 1 : 0, "dbg rsi<max", display=display.data_window)
-plot(rsiUp              ? 1 : 0, "dbg rsiUp",   display=display.data_window)
-plot(d < stoBuyMax      ? 1 : 0, "dbg d<20",    display=display.data_window)
-plot(k > d              ? 1 : 0, "dbg k>d",     display=display.data_window)
-plot(volOk              ? 1 : 0, "dbg volOk",   display=display.data_window)
-plot(buyCond            ? 1 : 0, "dbg buyCond", display=display.data_window)
-plot(buyCond[1]         ? 1 : 0, "dbg prev",    display=display.data_window)
-plot(buySig             ? 1 : 0, "dbg buySig",  display=display.data_window)
-plot(rsiVal,                     "dbg rsiVal",  display=display.data_window)
-plot(k,                          "dbg k_val",   display=display.data_window)
-plot(d,                          "dbg d_val",   display=display.data_window)
-plot(volume,                     "dbg vol",     display=display.data_window)
-plot(volMa,                      "dbg volMa",   display=display.data_window)
+// ───────────── Data Window ─────────────
+plot(armed    ? 1 : 0, "armed",   display=display.data_window)
+plot(rising   ? 1 : 0, "rsi up",  display=display.data_window)
+plot(volOk    ? 1 : 0, "vol ok",  display=display.data_window)
+plot(buyCond  ? 1 : 0, "buyCond", display=display.data_window)
+plot(sellCond ? 1 : 0, "sellCond", display=display.data_window)
+plot(isValue  ? 1 : 0, "value",   display=display.data_window)
+plot(noTrade  ? 1 : 0, "no trade", display=display.data_window)
+plot(riskLevel == "HIGH" ? 3 : riskLevel == "LOW" ? 1 : 2, "risk 1/2/3", display=display.data_window)
+plot(rsiVal, "rsi",    display=display.data_window)
+plot(k,      "k",      display=display.data_window)
+plot(d,      "d",      display=display.data_window)
+plot(volume, "vol",    display=display.data_window)
+plot(volMa,  "vol ma", display=display.data_window)
+plot(valuationPrice > 0 ? valuationPrice : na, "Valuation (MOS)", color=color.new(color.blue, 40), style=plot.style_linebr)
 
 // ───────────── Visuals ─────────────
-plotshape(showBuy  and buySig,  title="Buy",  style=shape.triangleup,   location=location.belowbar, color=color.new(color.green, 0), size=size.small, text="BUY")
-plotshape(showSell and sellSig, title="Sell", style=shape.triangledown, location=location.abovebar, color=color.new(color.red,   0), size=size.small, text="SELL")
+plotshape(showBuy and isValue,      title="Buy (Value)", style=shape.triangleup,   location=location.belowbar, color=color.new(color.green, 0),  size=size.small, text="BUY V")
+plotshape(showBuy and not isValue,  title="Buy (Swing)", style=shape.triangleup,   location=location.belowbar, color=color.new(color.teal, 0),   size=size.small, text="BUY S")
+plotshape(showSell and qualityPassed,     title="Sell", style=shape.triangledown, location=location.abovebar, color=color.new(color.red, 0),    size=size.small, text="SELL")
+plotshape(showSell and not qualityPassed, title="Exit", style=shape.triangledown, location=location.abovebar, color=color.new(color.orange, 0), size=size.small, text="EXIT")
 
-// ───────────── Alerts ─────────────
-if showBuy and buySig
-    alert("Horizon BUY ("  + buyKind  + ") " + syminfo.ticker + " @ " + str.tostring(close, format.mintick), alert.freq_once_per_bar_close)
-if showSell and sellSig
-    alert("Horizon SELL (" + sellKind + ") " + syminfo.ticker + " @ " + str.tostring(close, format.mintick), alert.freq_once_per_bar_close)
+// ───────────── Alerts (chart only; Horizon sends the phone alerts) ─────────────
+if showBuy
+    alert("Horizon " + buyLabel + " " + syminfo.ticker + " @ " + str.tostring(close, format.mintick), alert.freq_once_per_bar_close)
+if showSell
+    alert("Horizon " + sellLabel + " " + syminfo.ticker + " @ " + str.tostring(close, format.mintick), alert.freq_once_per_bar_close)
 
-alertcondition(buySig,  title="Horizon Buy",  message="Horizon BUY {{ticker}} @ {{close}}")
-alertcondition(sellSig, title="Horizon Sell", message="Horizon SELL {{ticker}} @ {{close}}")
+alertcondition(showBuy,  title="Horizon Buy",  message="Horizon BUY {{ticker}} @ {{close}}")
+alertcondition(showSell, title="Horizon Sell", message="Horizon SELL/EXIT {{ticker}} @ {{close}}")

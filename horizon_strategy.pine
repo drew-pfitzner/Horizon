@@ -1,103 +1,155 @@
 //@version=5
-// Horizon Strategy — backtestable version of "Horizon Signal".
-// Same Technicals gates as horizon_signal.pine, but wired into the Strategy Tester.
-//   • Buy  signal  -> strategy.entry  (long only; pyramids if multiple buys fire)
-//   • Sell signal  -> strategy.close_all (dumps the whole position; no-op if flat)
-// Use TradingView's "Strategy Tester" tab to see performance and tune settings.
+// Horizon Strategy: the backtestable version of horizon_signal.pine, on the
+// spec §3/§4 rules and the same position logic as backtest.py's simulator and
+// alert_job.decide. Matches signals.py; defaults are the backtest's final
+// values (spec §7, 2026-11-28).
+//
+//   • BUY edge, not held      -> buy one lot (course lot % of equity)
+//   • BUY edge, held          -> ADD one lot only when Value (close <= valuation
+//                                price) and the position stays at or under 5%
+//   • NO TRADE day / Quality failed -> no BUY or ADD
+//   • SELL edge, Quality ok   -> sell ALL lots, only if the combined position is
+//                                in profit after fees; otherwise hold
+//   • SELL edge, Quality failed -> EXIT all lots, even at a loss
+//   • No stop, no Value exit: the backtest's §4 (a) and (b) both came out "none".
+//
+// Fees: IBKR Tiered, per order: US$0.0035/share, US$0.35 minimum, capped at 1%
+// of the trade value, plus ~US$0.0002/share exchange/regulatory (fees.py).
+// strategy() can't express a minimum or a cap, so the Strategy Tester charges
+// US$0.35 per order, which is what Tiered comes to on any order under 100
+// shares (every lot in a five-figure account). The in-profit check below uses
+// the exact Tiered formula.
 strategy("Horizon Strategy", overlay=true,
-     pyramiding             = 100,                          // allow stacking buys (see "Max stacked buys")
-     initial_capital        = 10000,
-     commission_type        = strategy.commission.percent,
-     commission_value       = 0.0,
-     process_orders_on_close = true)                        // signals are bar-close, so fill on close
+     pyramiding              = 20,
+     initial_capital         = 10000,
+     commission_type         = strategy.commission.cash_per_order,
+     commission_value        = 0.35,
+     process_orders_on_close = true)                  // signals are bar-close, so fill on close
 
-// ───────────── Mode ─────────────
-// (No "Sell"/"Buy" only switch here — this is buy-to-enter, sell-to-exit by design.)
-buyKind  = input.string("Trade", "Buy kind",  options=["Trade", "Invest"], group="Mode",
-     tooltip="Trade entry: RSI < 35. Invest entry: RSI < 40.")
-sellKind = input.string("Trade", "Sell kind", options=["Trade", "Invest"], group="Mode",
-     tooltip="Trade exit: RSI > 55. Invest exit: RSI > 60.")
+// ───────────── Research ─────────────
+valuationPrice = input.float(0, "Valuation price (MOS)", minval=0, group="Research",
+     tooltip="The margin-of-safety value from Horizon's Valuation. Close at or below it = Value (adds allowed), above = Swing. 0 = no valuation (no adds).")
+qualityPassed  = input.bool(true, "Quality passed", group="Research",
+     tooltip="Off = Written off: no buys, and a sell edge EXITs every lot even at a loss.")
+
+// ───────────── Market risk ─────────────
+riskMode = input.string("Auto", "Market risk", options=["Auto", "LOW", "MED", "HIGH"], group="Market",
+     tooltip="Picks the lot % and the sell RSI. Auto scores S&P 500 RSI / Stoch %D, S5FI and Fear & Greed like Horizon's Market Check (worst one wins).")
+fearGreed = input.int(-1, "Fear & Greed (manual, -1 = leave out)", minval=-1, maxval=100, group="Market",
+     tooltip="CNN Fear & Greed isn't in TradingView. Type a value to include it in Auto.")
+gateMode = input.string("Auto", "Gate", options=["Auto", "CAN TRADE", "NO TRADE"], group="Market",
+     tooltip="NO TRADE blocks BUY and ADD. Auto: NO TRADE when VIX closes at or above 30.")
 
 // ───────────── Position sizing ─────────────
-qtyPct      = input.float(10, "Buy size (% of equity)", minval=0.1, group="Position",
-     tooltip="Each buy signal enters this % of current equity. With pyramiding, buys stack.")
-maxStacked  = input.int(100, "Max stacked buys", minval=1, group="Position",
-     tooltip="Hard cap on how many open buys can pile up before the next sell flushes them.")
-
-// ───────────── Risk ─────────────
-stopLossPct = input.float(0, "Stop loss (% below avg entry)", minval=0, step=0.5, group="Risk",
-     tooltip="0 = no stop. Otherwise flush the whole position if price falls this % below the average entry price. Recalculates as pyramided buys move the average. Triggers intrabar.")
+capPct = input.float(5, "Cap per stock (% of equity)", minval=0.5, group="Position",
+     tooltip="An ADD only goes in if cost + the new lot stays at or under this.")
 
 // ───────────── Backtest window (optional) ─────────────
 useDates  = input.bool(false, "Limit to date range", group="Backtest window")
-startDate = input.time(timestamp("2018-01-01"), "Start", group="Backtest window")
+startDate = input.time(timestamp("2016-01-01"), "Start", group="Backtest window")
 endDate   = input.time(timestamp("2030-01-01"), "End",   group="Backtest window")
 inWindow  = not useDates or (time >= startDate and time <= endDate)
 
-// ───────────── RSI ─────────────
-rsiLen       = input.int(14, "RSI length", minval=2, group="RSI")
-rsiTradeMax  = input.int(35, "Buy: RSI max (Trade)", group="RSI")
-rsiInvestMax = input.int(40, "Buy: RSI max (Invest)", group="RSI")
-rsiTrendBars = input.int(1,  "Buy: RSI rising lookback", minval=0, group="RSI",
-     tooltip="Lookback (not consecutive). 0 = no RSI trend check. 1 = today's RSI > yesterday's. 2 = today's RSI > 2 bars ago. N = today's RSI > RSI N bars ago.")
-rsiSellMinT  = input.int(55, "Sell: RSI min (Trade)", group="RSI",
-     tooltip="Horizon Trade exit: RSI > 55 (preferably > 70).")
-rsiSellMinI  = input.int(60, "Sell: RSI min (Invest)", group="RSI",
-     tooltip="Horizon Invest exit: RSI > 60 (preferably > 70).")
+// ───────────── Rules (spec §3/§4) ─────────────
+rsiLen     = input.int(14, "RSI length", minval=2, group="Rules")
+armRsi     = input.int(35, "Buy: armed when RSI closed below", group="Rules")
+armWindow  = input.int(5,  "Buy: armed window (bars, today included)", minval=1, maxval=20, group="Rules")
+sellRsi    = input.int(60, "Sell: RSI above", group="Rules")
+sellRsiHi  = input.int(55, "Sell: RSI above (market risk HIGH)", group="Rules")
+stoK       = input.int(14, "Stoch %K length", group="Rules")
+stoSmoothK = input.int(1,  "Stoch %K smoothing", group="Rules")
+stoD       = input.int(3,  "Stoch %D length", group="Rules")
+stoBuyMax  = input.int(20, "Buy: Stoch %D below", group="Rules")
+stoSellMin = input.int(80, "Sell: Stoch %D above", group="Rules")
+useVolFilter = input.bool(true, "Buy: volume filter", group="Rules")
+volMaLen   = input.int(10, "Volume MA length", minval=1, group="Rules")
+volTolPct  = input.float(80, "Buy: volume at least % of MA", minval=10, maxval=200, group="Rules")
 
-// ───────────── Stochastic ─────────────
-stoK       = input.int(14, "Stoch %K length", group="Stochastic")
-stoSmoothK = input.int(1,  "Stoch %K smoothing", group="Stochastic")
-stoD       = input.int(3,  "Stoch %D length", group="Stochastic")
-stoBuyMax  = input.int(20, "Buy: Stoch slow (%D) max", group="Stochastic")
-stoSellMin = input.int(80, "Sell: Stoch slow (%D) min", group="Stochastic")
+// ───────────── Fees (fees.py TIERED_DEFAULT) ─────────────
+TIER_PER_SHARE = 0.0035
+TIER_MINIMUM   = 0.35
+TIER_MAX_PCT   = 1.0
+TIER_FEES_PER_SHARE = 0.0002
+tieredFee(sh, px) =>
+    value = math.abs(sh) * math.abs(px)
+    base = math.min(math.max(math.abs(sh) * TIER_PER_SHARE, TIER_MINIMUM), value * TIER_MAX_PCT / 100)
+    sh == 0 or value <= 0 ? 0.0 : base + math.abs(sh) * TIER_FEES_PER_SHARE
 
-// ───────────── Volume (Buy only) ─────────────
-useVolFilter = input.bool(true, "Buy: require volume > MA", group="Volume",
-     tooltip="Buy signal also requires current volume to exceed its moving average.")
-volMaLen     = input.int(10, "Volume MA length", minval=1, group="Volume")
+// ───────────── Lot % (routes/market_check.lot_pct) ─────────────
+LOT_TIER_THRESHOLD = 20000
+lotPctFor(level, equity) =>
+    small = equity < LOT_TIER_THRESHOLD
+    level == "LOW" ? (small ? 2.0 : 1.0) : level == "HIGH" ? (small ? 1.0 : 0.5) : (small ? 1.5 : 0.75)
 
-// ───────────── Calculations ─────────────
-rsiBuyMax  = buyKind  == "Trade" ? rsiTradeMax : rsiInvestMax
-rsiSellMin = sellKind == "Trade" ? rsiSellMinT : rsiSellMinI
+// ───────────── Market risk (Auto) ─────────────
+score(v, lo, mid) => na(v) ? 0 : v <= lo ? 1 : v < mid ? 2 : 3
+spxRsi = request.security("SP:SPX", "D", ta.rsi(close, 14))
+spxD   = request.security("SP:SPX", "D", ta.sma(ta.sma(ta.stoch(close, high, low, 14), 1), 3))
+s5fi   = request.security("INDEX:S5FI", "D", close)
+vix    = request.security("CBOE:VIX", "D", close)
+autoWorst = math.max(score(spxRsi, 30, 60), score(spxD, 20, 80), score(s5fi, 40, 70),
+     fearGreed < 0 ? 0 : score(fearGreed, 45, 55))
+riskLevel = riskMode != "Auto" ? riskMode : autoWorst == 3 ? "HIGH" : autoWorst == 1 ? "LOW" : "MED"
+noTrade   = gateMode == "NO TRADE" or (gateMode == "Auto" and not na(vix) and vix >= 30)
 
+// ───────────── Engine (signals.evaluate) ─────────────
 rsiVal = ta.rsi(close, rsiLen)
-// Lookback (not consecutive): just compare now vs N bars ago.
-//   0 = off; 1 = RSI > yesterday's; 2 = RSI > 2 bars ago; etc.
-rsiUp  = rsiTrendBars == 0 or (rsiVal > rsiVal[rsiTrendBars])
-
-kRaw = ta.stoch(close, high, low, stoK)
-k    = ta.sma(kRaw, stoSmoothK)   // fast %K (smoothed)
-d    = ta.sma(k, stoD)            // slow %D
-
+kRaw   = ta.stoch(close, high, low, stoK)
+k      = ta.sma(kRaw, stoSmoothK)   // fast %K
+d      = ta.sma(k, stoD)            // slow %D
 volMa  = ta.sma(volume, volMaLen)
-volOk  = not useVolFilter or (volume > volMa)
 
-// State-based: fire on the first bar all conditions are simultaneously true.
-buyCond  = (rsiVal < rsiBuyMax)  and rsiUp and (d < stoBuyMax)  and (k > d) and volOk
-sellCond = (rsiVal > rsiSellMin) and              (d > stoSellMin) and (k < d)
+armed   = ta.lowest(rsiVal, armWindow) < armRsi
+rising  = rsiVal > rsiVal[1]
+falling = rsiVal < rsiVal[1]
+volOk   = not useVolFilter or (volume >= volMa * volTolPct / 100)
+sellMin = riskLevel == "HIGH" ? sellRsiHi : sellRsi
+
+buyCond  = armed and rising and d < stoBuyMax and k > d and volOk
+sellCond = rsiVal > sellMin and falling and d > stoSellMin and k < d
 
 buySig  = buyCond  and not buyCond[1]
 sellSig = sellCond and not sellCond[1]
 
-// ───────────── Orders ─────────────
-canBuy = buySig and inWindow and (strategy.opentrades < maxStacked)
-if canBuy
-    // Size each buy as % of current equity, converted to whole shares.
-    shares = math.floor(strategy.equity * qtyPct / 100 / close)
-    if shares >= 1
-        // Unique entry id per stacked buy so pyramiding adds rather than reverses.
-        strategy.entry("Buy " + str.tostring(strategy.opentrades), strategy.long, qty=shares)
+// ───────────── Position state ─────────────
+var float entryFees = 0.0           // Tiered entry commissions of the open lots
+var int   lots      = 0
+held     = strategy.position_size > 0
+posCost  = held ? strategy.position_avg_price * strategy.position_size + entryFees : 0.0
+isValue  = valuationPrice > 0 and close <= valuationPrice
+inProfit = held and (strategy.position_size * close - tieredFee(strategy.position_size, close)) > posCost
 
-if sellSig
-    strategy.close_all(comment="Sell")   // flush everything; no-op if already flat
+// ───────────── Sells first (as backtest.py does) ─────────────
+sold = false
+if sellSig and held
+    if not qualityPassed
+        strategy.close_all(comment="EXIT")
+        sold := true
+    else if inProfit
+        strategy.close_all(comment="SELL " + str.tostring(lots) + " lots")
+        sold := true
+    // else: held: in loss, no order
+if sold
+    entryFees := 0.0
+    lots := 0
 
-// Stop loss: flush the whole position if price falls stopLossPct below the average
-// entry. No from_entry id => applies to every stacked buy. Triggers intrabar.
-if stopLossPct > 0 and strategy.position_size > 0
-    stopPrice = strategy.position_avg_price * (1 - stopLossPct / 100)
-    strategy.exit("Stop", stop=stopPrice, comment="Stop")
+// ───────────── Buys / adds ─────────────
+equity  = strategy.equity
+lotVal  = equity * lotPctFor(riskLevel, equity) / 100
+shares  = lotVal / close
+fee     = tieredFee(shares, close)
+cash    = equity - strategy.position_size * close
+roomOk  = (posCost + lotVal) / equity * 100 <= capPct
+canBuy  = buySig and inWindow and qualityPassed and not noTrade and not sold and cash >= lotVal + fee
+doBuy   = canBuy and not held
+doAdd   = canBuy and held and isValue and roomOk
+if doBuy or doAdd
+    strategy.entry("Lot " + str.tostring(lots + 1), strategy.long, qty=shares,
+         comment=(doBuy ? "BUY" : "ADD") + (isValue ? " V" : " S"))
+    entryFees := entryFees + fee
+    lots := lots + 1
 
 // ───────────── Visuals ─────────────
-plotshape(buySig,  title="Buy",  style=shape.triangleup,   location=location.belowbar, color=color.new(color.green, 0), size=size.small, text="BUY")
-plotshape(sellSig, title="Sell", style=shape.triangledown, location=location.abovebar, color=color.new(color.red,   0), size=size.small, text="SELL")
+plot(valuationPrice > 0 ? valuationPrice : na, "Valuation (MOS)", color=color.new(color.blue, 40), style=plot.style_linebr)
+plotshape(buySig,  title="Buy edge",  style=shape.triangleup,   location=location.belowbar, color=color.new(color.green, 0), size=size.tiny)
+plotshape(sellSig, title="Sell edge", style=shape.triangledown, location=location.abovebar, color=color.new(color.red,   0), size=size.tiny)

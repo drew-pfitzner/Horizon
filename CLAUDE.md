@@ -215,7 +215,7 @@ docker compose down             # Stop
 - **Before close** (`provisional` slot): `run_checks(provisional=True)` also evaluates today's still-open bar at its live price (`_check_open_bar`); those items are tagged `(provisional)` and logged with `alert_log.provisional = 1`. The watermark stays at the last *completed* bar. A **follow-up** slot at close + offset runs `run_followup()`: it settles each unsettled provisional row (`alert_log.followup` = `held` / `faded` / `expired`) and sends one short "did not hold" message only if something faded, moving no watermark and sending no new signal. If the box missed the follow-up, the next normal run includes the "did not hold" line instead (said once). On the next slot a held signal is found by `_already_sent` and not resent; one that formed only at the close goes out as a catch-up tagged `from <day> close`. Boot catch-up and "Check now" never run provisionally. Caveat: the volume filter compares a partial day's volume with the 10-bar MA, so it under-reads intraday.
 - **One push per run** (`notify.push_summary`): every action is one line of a single ntfy message, e.g. `BUY MNST A$163 · ADD NFLX lot 3 (A$163, 0.5% room) · SELL DECK 2 lots +6.1%`. `alert_job._summary_context` supplies A$/lot (latest market check × stored portfolio), each open position's % of portfolio (cost × `fx_rates`) and weighted entry; anything unknown is just left out. Title `Horizon: N actions` (+ `(before close)`), priority 4 if a SELL/EXIT is in it. Each action is still its own `alert_log` row with the push's outcome, so dedupe and the bell are unchanged; a failed push holds the watermark of every ticker with a closed-bar action in it. Quiet run: nothing, unless `alert_all_quiet` is on (scheduled slots only, never boot/Check now). **Tap** opens `<ntfy_click_url>/#/alerts` via ntfy's `Click` header (set the Tailscale address in Settings).
 - **Alerts never double-send:** beyond the watermark, every push is checked against `alert_log` for an existing `ok = 1` row on the same (ticker, `bar_date`, `signal_dir`). The watermark normally makes a repeat impossible, but it can be lost — watch_sync clears it when a dropped ticker returns after a week, a restored backup can be behind — and `alert_log` is the record of what the phone actually received, so it gets the last word.
-- **Signal engine (spec §3/§4, step 5; `signals.py`)**: one rule for every stock,
+- **Signal engine (spec §3/§4, step 5; `signals.py`; mirrored in the Pine scripts, step 7)**: one rule for every stock,
   no Trade/Invest split (`kind` is accepted and ignored). **BUY** edge = *armed*
   (RSI closed < `buy_rsi_arm` 35 on one of the last `arm_window` 5 bars, today
   included) + RSI above yesterday's (exactly 1 bar; `rsi_rising_bars` is gone)
@@ -481,7 +481,7 @@ hand also works, but the next CSV that touches that position will re-derive the
 columns the importer owns (entry/exit dates, prices, share count, fees) — notes,
 strategy and sector are never overwritten.
 
-**Tests**: `venv/bin/python -m unittest discover -s tests -t .` — 170 cases across
+**Tests**: `venv/bin/python -m unittest discover -s tests -t .` — 182 cases across
 the importer, the alert catch-up and sizing (`tests/test_sizing.py`: lot tier,
 Tiered fees, Account Summary NAV). The importer's cover re-imports, overlapping
 windows, both import orders, scale-ins, sell-outs, partial exits in both shapes,
@@ -682,14 +682,36 @@ The full method is the module docstring, shown on the page too. Key choices:
   They cut the drawdown to 13–25%, but returned ≈0% on 2024–26. **The user chose neither**,
   to stay close to Terry's plan (no stops, no portfolio cap).
 
-## Pine Script (`horizon_signal.pine`)
+## Pine Script (`horizon_signal.pine`, `horizon_strategy.pine`)
 
-TradingView indicator. **Not yet on the step-5 rules** (arming, RSI rising 1, volume tolerance, falling-RSI sell): step 7 brings it and `horizon_strategy.pine` in line with `signals.py`. Until then the description below is the script as it stands. Edge-triggered: fires on the first bar all conditions go true simultaneously.
+TradingView versions of the step-5 engine with the step-6 defaults (spec §6, step 7).
+Both carry the same **Rules** block as `signals.DEFAULTS`: armed (RSI closed < 35 on
+one of the last 5 bars, `ta.lowest`), RSI above yesterday's, %D < 20 and %K > %D,
+volume ≥ 80% of its 10-bar MA; SELL = RSI > 60 (55 when risk is HIGH) and falling,
+%D > 80 and %K < %D. Edge-triggered (`cond and not cond[1]`). Stochastic 14 / 1 / 3.
+No Trade/Invest split, no `rsiTrendBars`, no stop, no Value exit (§4 (a)/(b) = none).
 
-**Buy gates** (all must be true): RSI < 35 (Trade) or < 40 (Invest); RSI rising for N bars (`rsiTrendBars`, 0=off, 1=1 up-bar, 2+=N consecutive); Stoch %D < 20; %K > %D; volume > 10-bar MA (optional).
+**Inputs** (both): **Valuation price (MOS)** → Value (close ≤ it) / Swing (0 = no
+valuation, no adds); **Quality passed** (off = Written off: no buys, sell edge = EXIT);
+**Market risk** Auto/LOW/MED/HIGH, Auto = `compute_gate`'s worst-of score on
+`SP:SPX` RSI and %D, `INDEX:S5FI`, plus a manual **Fear & Greed** (-1 = leave out);
+**Gate** Auto/CAN TRADE/NO TRADE, Auto = NO TRADE when `CBOE:VIX` ≥ 30 (STLFSI isn't
+checked; set NO TRADE by hand). NO TRADE blocks BUY/ADD.
 
-**Sell gates**: RSI > 55 (Trade) or > 60 (Invest); Stoch %D > 80; %K < %D.
+- **Signal**: plots BUY V / BUY S (Value/Swing), SELL or EXIT. It doesn't know the
+  position, so ADD and the profit check are Horizon's (or the strategy's). Chart only:
+  Horizon is the phone alert source (§5).
+- **Strategy**: mirrors `backtest.simulate` / `alert_job.decide`. Lot = equity ×
+  `lotPctFor(risk, equity)` (the `lot_pct` table, 20,000 tier), fractional shares, fills
+  on close; sells checked before buys; ADD only when Value and cost + lot ≤ 5%
+  (`capPct`); SELL all lots only if shares × close − Tiered fee > cost + entry fees;
+  EXIT at any price when Quality is off. **Fees**: `strategy()` can't do a minimum or a
+  cap, so the Tester charges US$0.35 per order (= Tiered under 100 shares); the profit
+  check uses the exact Tiered formula (`TIER_*` constants = `fees.TIERED_DEFAULT`).
 
-**Stochastic defaults**: 14 / 1 / 3 (length / %K smoothing / %D) — matches TradingView's built-in Stoch so the chart's blue/orange lines = our internal `k`/`d`. Using %K smoothing > 1 causes a lag where smoothed %K stays below smoothed %D on the first up-bar off a bottom, suppressing buys after sharp drops.
-
-**Volume filter caveat**: A single huge spike (e.g. earnings) pulls the 10-bar MA up and can block buy signals on subsequent normal-volume recovery bars. Lengthen `volMaLen` or disable the filter when this matters.
+`tests/test_pine.py` reads the input defaults and constants out of both files and
+checks them against `signals.DEFAULTS`, `fees.TIERED_DEFAULT`, `lot_pct` and the gate
+thresholds, then runs each script's engine lines as Python (Pine `x[1]` history,
+`ta.lowest`) on synthetic bars and requires the exact BUY/SELL/armed series of
+`signals.evaluate`. **Change a rule in `signals.py` → change both `.pine` files**, or
+this test fails.
