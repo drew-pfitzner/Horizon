@@ -1,4 +1,5 @@
 import { get, post, put, del, fmtDate, fmtDaysSince } from "../utils.js";
+import { actionTone } from "../ui.js";
 
 const NOW_OPEN_KEY = "horizon.alerts.nowOpen";
 
@@ -233,7 +234,9 @@ export const Alerts = {
 
     fx(v, digits = 1) { return v == null ? "—" : Number(v).toFixed(digits); },
     kindBadge(kind) { return kind === "Invest" ? "blue" : "green"; },
-    actionBadge(a) { return a === "SELL" ? "red" : (a === "ADD" ? "orange" : "green"); },
+    // BUY green, ADD blue, SELL red, EXIT amber — same mapping as Home (ui.js).
+    actionBadge(a) { const t = actionTone(a); return t === "amber" ? "orange" : t; },
+    rowTone(action, failed) { return failed ? "tone-red" : (action ? "tone-" + actionTone(action) : ""); },
   },
   setup() { return { fmtDate, fmtDaysSince }; },
   template: `
@@ -356,7 +359,7 @@ export const Alerts = {
       </div>
 
       <ul v-if="now && now.length" class="mini-list">
-        <li v-for="r in nowSorted" :key="r.ticker" class="mini-row" tabindex="0"
+        <li v-for="r in nowSorted" :key="r.ticker" class="mini-row" :class="rowTone(nowAction(r))" tabindex="0"
             @click="openDetail('now', r)" @keyup.enter="openDetail('now', r)">
           <div class="mini-main">
             <span class="mini-ticker">{{ r.ticker }}</span>
@@ -383,7 +386,7 @@ export const Alerts = {
         <button v-if="log.length" class="btn-ghost sm" @click="clearLog">Clear all</button>
       </div>
       <ul v-if="log.length" class="mini-list">
-        <li v-for="r in log" :key="r.id" class="mini-row" tabindex="0"
+        <li v-for="r in log" :key="r.id" class="mini-row" :class="rowTone(r.action, !r.ok)" tabindex="0"
             @click="openDetail('log', r)" @keyup.enter="openDetail('log', r)">
           <div class="mini-main">
             <span class="mini-ticker">{{ r.ticker }}</span>

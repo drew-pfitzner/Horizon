@@ -1,10 +1,11 @@
 import { get, put, post, api, fmtDateTime } from "../utils.js";
+import { fmtLocalWhen } from "../ui.js";
 
 const INDICATORS = [
   { key: "rsi",        label: "RSI",                hint: "≤ low = LOW position size · &lt; mid = MED · ≥ mid = HIGH" },
   { key: "stochastic", label: "Stochastic",          hint: "≤ low = LOW · &lt; mid = MED · ≥ mid = HIGH" },
   { key: "s5fi",       label: "S&P 500 % Above 50DMA (S5FI)", hint: "≤ low = LOW · &lt; mid = MED · ≥ mid = HIGH" },
-  { key: "fear_greed", label: "Fear &amp; Greed",      hint: "≤ low = LOW · &lt; mid = MED · ≥ mid = HIGH" },
+  { key: "fear_greed", label: "Fear & Greed",      hint: "≤ low = LOW · &lt; mid = MED · ≥ mid = HIGH" },
 ];
 
 export const Settings = {
@@ -45,6 +46,7 @@ export const Settings = {
       refreshingFx: false,
       fxMessage: null,
       fxMessageClass: "",
+      ntfyNext: null,
       ntfy: { ntfy_server: "https://ntfy.sh", ntfy_topic: "", alert_enabled: false, alert_check_time: "16:20", alert_catchup_days: 2 },
       savingNtfy: false,
       testingNtfy: false,
@@ -469,6 +471,7 @@ export const Settings = {
           alert_enabled: s.alert_enabled, alert_check_time: s.alert_check_time,
           alert_catchup_days: s.alert_catchup_days,
         };
+        this.ntfyNext = s.next_check_at || null;
       } catch (e) { console.error(e); }
     },
     async saveNtfy() {
@@ -477,6 +480,7 @@ export const Settings = {
       try {
         await put("/api/alerts/settings", this.ntfy);
         this.ntfyMessage = "Saved";
+        this.loadNtfy();
         this.ntfyMessageClass = "text-green";
       } catch (e) {
         this.ntfyMessage = `Error: ${e.message}`;
@@ -656,7 +660,7 @@ export const Settings = {
               <th>Indicator</th>
               <th>Low (≤)</th>
               <th>Mid (&lt;)</th>
-              <th>Hint</th>
+              <th class="hide-phone">Hint</th>
             </tr>
           </thead>
           <tbody>
@@ -668,7 +672,7 @@ export const Settings = {
               <td>
                 <input type="number" step="0.1" v-model.number="thresholds[ind.key].mid" style="width: 80px;">
               </td>
-              <td class="text-muted" v-html="ind.hint"></td>
+              <td class="text-muted hide-phone" v-html="ind.hint"></td>
             </tr>
           </tbody>
         </table></div>
@@ -777,6 +781,7 @@ export const Settings = {
           <div class="field">
             <label>Daily check time (US/Eastern)</label>
             <input type="text" v-model="ntfy.alert_check_time" placeholder="16:20" style="max-width: 8rem;">
+            <span v-if="ntfyNext" class="live-source" style="color: var(--text)">Next check: <strong>{{ fmtLocalWhen(ntfyNext) }}</strong> your time</span>
             <span class="text-muted live-source">
               After 16:00 the check runs on the day's closing bar. Before 16:00 (e.g. 15:30) it also checks
               the bar still trading at its live price and sends any signal as <em>provisional</em>, so there's
@@ -919,5 +924,5 @@ export const Settings = {
       </div>
     </div>
   `,
-  setup() { return { fmtDateTime }; },
+  setup() { return { fmtLocalWhen, fmtDateTime }; },
 };

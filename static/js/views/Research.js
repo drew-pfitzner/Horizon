@@ -13,6 +13,12 @@ const FUND_FIELDS = [
   ["f_debt_equity", "Debt to Equity < 0.4"],
 ];
 
+const DECISIONS = [
+  { value: "NO_ACTION", label: "No action" },
+  { value: "TRADE", label: "Trade" },
+  { value: "INVEST", label: "Invest" },
+];
+
 export const Research = {
   props: ["id"],
   data() {
@@ -88,6 +94,35 @@ export const Research = {
         can_trade,
         can_invest: can_trade && !!this.form.price_below_mos,
       };
+    },
+    critRows() {
+      const c = this.criticalCriteria;
+      return [
+        { label: "ROE > 12%", pass: c.roe_strong, kind: "TRADE" },
+        { label: "Net Profit Margin > 0%", pass: c.npm_positive, kind: "TRADE" },
+        { label: "SM Holding > 2%", pass: c.sm_present, kind: "TRADE" },
+        { label: "Price < Margin of Safety", pass: c.price_below_mos, kind: "INVEST" },
+      ];
+    },
+    decisions() { return DECISIONS; },
+    decisionLabel() {
+      const d = DECISIONS.find(x => x.value === (this.form.decision || "NO_ACTION"));
+      return d ? d.label : "No action";
+    },
+    decisionTone() {
+      return { TRADE: "blue", INVEST: "green" }[this.form.decision] || "grey";
+    },
+    // The verdict on the sticky bar: what the checklist says, in words.
+    verdict() {
+      const c = this.criticalCriteria;
+      const v = this.valuation;
+      const val = v && v.valuation_mos != null
+        ? ` · price ${fmtMoney(v.current_price)} vs MOS ${fmtMoney(v.valuation_mos)}` : "";
+      const feed = ["TRADE", "INVEST"].includes(this.form.decision) ? " · joins the Buy list" : "";
+      const sub = `${this.fundamentalsScore}/10${val}${feed}`;
+      if (c.can_invest) return { tone: "green", icon: "shield", title: "CAN INVEST", sub };
+      if (c.can_trade) return { tone: "green", icon: "check", title: "CAN TRADE", sub };
+      return { tone: "red", icon: "x", title: "NOT READY", sub };
     },
   },
   methods: {
@@ -171,6 +206,16 @@ export const Research = {
       this.picker.open = false;
       if (match) this.editForm(match);
       else this.newForm(t);
+    },
+    // Top-bar search lands here: the latest entry for the ticker, else a new one.
+    // The query is dropped afterwards so Back / reload don't reopen it.
+    openTicker(raw) {
+      const t = String(raw || "").trim().toUpperCase();
+      if (!t) return;
+      const match = this.list.find(r => (r.ticker || "").toUpperCase() === t);
+      if (match) this.editForm(match);
+      else this.newForm(t);
+      this.$router.replace({ path: this.$route.path, query: {} });
     },
     openExistingFromPicker() {
       if (!this.picker.match) return;
@@ -397,11 +442,16 @@ export const Research = {
       this.$router.push(rid ? `/valuation/${t}?from_research=${rid}` : `/valuation/${t}`);
     },
   },
+  watch: {
+    "$route.query.ticker"(t) { if (t) this.openTicker(t); },
+  },
   async mounted() {
     await this.loadList();
     if (this.id) {
       const row = this.list.find(r => String(r.id) === String(this.id));
       if (row) this.editForm(row);
+    } else if (this.$route.query.ticker) {
+      this.openTicker(this.$route.query.ticker);
     }
   },
   template: `
@@ -438,7 +488,7 @@ export const Research = {
                   <span class="text-muted" v-else>—</span>
                 </td>
                 <td>
-                  <button class="btn-danger" @click.stop="askDelete(r)" title="Delete">Delete</button>
+                  <button class="btn-danger sm" @click.stop="askDelete(r)" title="Delete">Delete</button>
                 </td>
               </tr>
             </tbody>
@@ -448,214 +498,145 @@ export const Research = {
       </div>
 
       <div v-else>
-        <div class="toolbar">
-          <h1 style="margin: 0;">{{ isEdit ? form.ticker + ' — Edit' : 'New Research' }}</h1>
-          <div class="spacer"></div>
-          <span v-if="saveError" class="text-red" style="font-size: 0.85rem; margin-right: 0.5rem;">{{ saveError }}</span>
-          <div class="edit-actions">
-            <button class="btn-ghost" :disabled="!form.ticker || prefilling" @click="prefillResearch()"
-                    title="Auto-fill fundamentals, company/SM/liquidity flags and valuation from SEC EDGAR">
-              {{ prefilling ? 'Prefilling…' : '⚡ Prefill' }}
-            </button>
+        <div class="research-head">
+          <div class="title">
+            <p class="eyebrow">
+              {{ isEdit ? 'Research' : 'New research' }}<template v-if="form.date_researched"> · {{ fmtDaysSince(form.date_researched) }}</template>
+            </p>
+            <h1>{{ form.ticker || 'New ticker' }} <span class="co" v-if="form.company_name">{{ form.company_name }}</span></h1>
+            <div class="pills">
+              <span class="status-pill" :class="verdict.tone"><hz-icon :name="verdict.icon" small></hz-icon>{{ verdict.title }}</span>
+              <span class="status-pill grey">{{ fundamentalsScore }}/10 fundamentals</span>
+              <span class="status-pill" :class="decisionTone">{{ decisionLabel }}</span>
+            </div>
+          </div>
+          <button class="btn-ghost" @click="cancel">‹ All research</button>
+        </div>
+
+        <!-- 1 · Prefill -->
+        <section class="card" aria-labelledby="rs1">
+          <div class="sec-head">
+            <span class="sec-num" aria-hidden="true">1</span><h2 id="rs1">Prefill</h2>
+            <div class="grow"></div>
             <button class="btn-ghost" @click="clearFields"
-                    title="Clear fundamentals, company size / smart money / liquidity, and valuation (keeps ticker & company)">
-              Clear
+                    title="Clear fundamentals, company size / smart money / liquidity, and valuation (keeps ticker & company)">Clear</button>
+            <button class="btn-primary" :disabled="!form.ticker || prefilling" @click="prefillResearch()"
+                    title="Auto-fill fundamentals, company/SM/liquidity flags and valuation from SEC EDGAR">
+              <hz-icon name="refresh" small></hz-icon>{{ prefilling ? 'Prefilling…' : 'Prefill' }}
             </button>
-            <span class="divider"></span>
-            <button class="btn-primary" :disabled="saving || !form.ticker" @click="saveAndReturn">
-              {{ saving ? 'Saving…' : 'Save & Return' }}
-            </button>
-            <button @click="cancel">Cancel</button>
           </div>
-        </div>
-
-        <div class="card" v-if="prefillError" style="border-left: 4px solid var(--red); padding: 0.6rem 0.9rem;">
-          <span class="text-red">Prefill: {{ prefillError }}</span>
-        </div>
-        <div class="card prefill-banner" v-if="prefillInfo">
-          <div class="banner-head">
-            <strong>⚡ Prefilled</strong>
-            <span class="badge" :class="prefillBadge.color">{{ prefillBadge.label }}</span>
-          </div>
-          <div v-if="prefillInfo.financial" class="text-red banner-detail">
-            Financial sector ({{ prefillInfo.sic_desc }}) — equity-multiple model doesn't apply.
-          </div>
-          <div v-else-if="prefillInfo.veto && prefillInfo.has_valuation" class="text-red banner-detail">
-            ⚠ {{ prefillInfo.veto_reason }} — valuation shown below for reference, but
-            treat any "undervalued" reading with caution. Price&lt;MOS stays unchecked.
-          </div>
-          <div v-else-if="prefillInfo.veto" class="text-red banner-detail">
-            Valuation skipped — {{ prefillInfo.veto_reason }}.
-          </div>
-          <div class="text-muted banner-note">
-            Always double-check technicals, smart-money trend &amp; liquidity before trading.
-          </div>
-        </div>
-
-        <div class="grid-2">
-          <div class="card">
-            <h3>Stock</h3>
-            <div class="grid-2">
-              <div class="field">
-                <label>Ticker</label>
-                <input type="text" v-model="form.ticker" @blur="onTickerBlur" placeholder="AAPL">
-              </div>
-              <div class="field">
-                <label>Company</label>
-                <input type="text" v-model="form.company_name">
-              </div>
-              <div class="field">
-                <label>Date Researched
-                  <span v-if="formDaysSince != null" :class="staleClass(formDaysSince)" style="font-weight: 400; font-size: 0.8rem;">
-                    · {{ fmtDaysSince(form.date_researched) }}
-                  </span>
-                </label>
-                <div style="display: flex; gap: 0.5rem; align-items: stretch;">
-                  <input type="date" v-model="form.date_researched" style="flex: 1;">
-                  <button type="button" class="btn-ghost" :disabled="formDaysSince === 0" @click="setDateToday"
-                          title="Set the research date to today">Today</button>
-                </div>
-              </div>
-              <div class="field">
-                <label>Decision</label>
-                <select v-model="form.decision">
-                  <option value="NO_ACTION">No Action</option>
-                  <option value="TRADE">Trade</option>
-                  <option value="INVEST">Invest</option>
-                </select>
+          <div class="grid-4" style="margin-bottom: 4px">
+            <div class="field">
+              <label for="rs-ticker">Ticker</label>
+              <input id="rs-ticker" type="text" v-model="form.ticker" @blur="onTickerBlur" placeholder="AAPL" autocapitalize="characters">
+            </div>
+            <div class="field">
+              <label for="rs-co">Company</label>
+              <input id="rs-co" type="text" v-model="form.company_name">
+            </div>
+            <div class="field">
+              <label for="rs-date">Date researched
+                <span v-if="formDaysSince != null" :class="staleClass(formDaysSince)" style="font-weight: 400;">· {{ fmtDaysSince(form.date_researched) }}</span>
+              </label>
+              <div style="display: flex; gap: 8px; align-items: stretch;">
+                <input id="rs-date" type="date" v-model="form.date_researched" style="flex: 1; min-width: 0">
+                <button type="button" class="btn-ghost" :disabled="formDaysSince === 0" @click="setDateToday"
+                        title="Set the research date to today">Today</button>
               </div>
             </div>
           </div>
 
-          <div class="card">
-            <h3>Fundamentals — {{ fundamentalsScore }}/10</h3>
-            <div class="check-list">
-              <label v-for="[key, label] in fundFields" :key="key" class="check-item" :class="{ checked: form[key] }">
-                <input type="checkbox" v-model="form[key]">
-                <span>{{ label }}</span>
-              </label>
+          <div class="callout red" v-if="prefillError"><hz-icon name="warn"></hz-icon><span class="text-red">Prefill: {{ prefillError }}</span></div>
+          <div class="callout" v-if="prefillInfo" style="margin: 4px 0 0; flex-direction: column; gap: 4px">
+            <div class="banner-head" style="display: flex; gap: 10px; align-items: center; flex-wrap: wrap">
+              <strong>Prefilled</strong>
+              <span class="badge" :class="prefillBadge.color">{{ prefillBadge.label }}</span>
             </div>
+            <div v-if="prefillInfo.financial" class="text-red small">
+              Financial sector ({{ prefillInfo.sic_desc }}) — equity-multiple model doesn't apply.
+            </div>
+            <div v-else-if="prefillInfo.veto && prefillInfo.has_valuation" class="text-red small">
+              {{ prefillInfo.veto_reason }} — valuation shown below for reference, but
+              treat any "undervalued" reading with caution. Price&lt;MOS stays unchecked.
+            </div>
+            <div v-else-if="prefillInfo.veto" class="text-red small">
+              Valuation skipped — {{ prefillInfo.veto_reason }}.
+            </div>
+            <div class="muted small">
+              Always double-check technicals, smart-money trend &amp; liquidity before trading.
+            </div>
+          </div>
+        </section>
+
+        <!-- 2 · Checklist -->
+        <section class="card" aria-labelledby="rs2">
+          <div class="sec-head">
+            <span class="sec-num" aria-hidden="true">2</span><h2 id="rs2">Checklist</h2>
+            <div class="grow"></div>
+            <span class="status-pill" :class="fundamentalsScore >= 7 ? 'green' : (fundamentalsScore >= 5 ? 'amber' : 'red')">{{ fundamentalsScore }} of 10</span>
+          </div>
+          <div class="meter" role="img" :aria-label="fundamentalsScore + ' of 10 fundamentals pass'">
+            <div class="meter-fill" :class="fundamentalsScore >= 7 ? '' : (fundamentalsScore >= 5 ? 'amber' : 'red')"
+                 :style="{ width: (fundamentalsScore * 10) + '%' }"></div>
+          </div>
+          <div class="check-list">
+            <label v-for="[key, label] in fundFields" :key="key" class="check-item" :class="{ checked: form[key] }">
+              <input type="checkbox" v-model="form[key]">
+              <span>{{ label }}</span>
+            </label>
           </div>
 
-          <div class="card">
-            <h3>Company Size, Smart Money, Liquidity</h3>
-            <div class="check-list">
-              <label class="check-item" :class="{ checked: form.market_cap_ok }">
-                <input type="checkbox" v-model="form.market_cap_ok">
-                <span>Market Cap &gt; $1B</span>
-              </label>
-              <label class="check-item" :class="{ checked: form.sm_holding_5pct }">
-                <input type="checkbox" v-model="form.sm_holding_5pct">
-                <span>SM Holding &gt; 2% (preferably &gt;5%)</span>
-              </label>
-              <label class="check-item" :class="{ checked: form.sm_top3_increasing }">
-                <input type="checkbox" v-model="form.sm_top3_increasing">
-                <span>Top 3 SM Increasing Stake</span>
-              </label>
-              <label class="check-item" :class="{ checked: form.price_below_mos }">
-                <input type="checkbox" v-model="form.price_below_mos">
-                <span>Price &lt; Margin of Safety</span>
-              </label>
-            </div>
+          <h4 style="margin: 22px 0 10px">Company size, smart money, liquidity</h4>
+          <div class="check-list">
+            <label class="check-item" :class="{ checked: form.market_cap_ok }">
+              <input type="checkbox" v-model="form.market_cap_ok"><span>Market Cap &gt; $1B</span>
+            </label>
+            <label class="check-item" :class="{ checked: form.sm_holding_5pct }">
+              <input type="checkbox" v-model="form.sm_holding_5pct"><span>SM Holding &gt; 2% (preferably &gt;5%)</span>
+            </label>
+            <label class="check-item" :class="{ checked: form.sm_top3_increasing }">
+              <input type="checkbox" v-model="form.sm_top3_increasing"><span>Top 3 SM Increasing Stake</span>
+            </label>
+            <label class="check-item" :class="{ checked: form.price_below_mos }">
+              <input type="checkbox" v-model="form.price_below_mos"><span>Price &lt; Margin of Safety</span>
+            </label>
           </div>
 
-          <div class="card">
-            <h3>Technicals</h3>
-            <p class="text-muted" style="font-size: 0.8rem; margin: 0 0 0.6rem;">Check in TradingView before entering:</p>
-            <div style="background: var(--bg-3); border-radius: 4px; padding: 0.75rem; font-size: 0.85rem; line-height: 2;">
-              <div><strong>RSI</strong> — Trade: &lt; 35 &amp; trending up &nbsp;|&nbsp; Invest: &lt; 40 &amp; trending up</div>
-              <div><strong>STO Slow</strong> — &lt; 20</div>
-              <div><strong>STO Cross</strong> — Fast over Slow</div>
-              <div><strong>Liquidity</strong> — Avg Daily Vol &gt; 10× your position size</div>
+          <h4 style="margin: 22px 0 10px">Critical criteria
+            <span style="text-transform: none; letter-spacing: 0; font-weight: 500"> · TRADE needs the first 3, INVEST all 4</span></h4>
+          <div class="crit-list">
+            <div class="crit-row" v-for="c in critRows" :key="c.label">
+              <span class="crit-mark" :class="c.pass ? 'pass' : 'fail'"><hz-icon :name="c.pass ? 'check' : 'x'" small></hz-icon></span>
+              <span class="crit-label">{{ c.label }}</span>
+              <span class="badge" :class="c.kind === 'TRADE' ? 'blue' : 'green'">{{ c.kind }}</span>
+              <span class="sr-only">{{ c.pass ? 'pass' : 'fail' }}</span>
             </div>
           </div>
-        </div>
+          <div class="verdict-pair">
+            <span class="status-pill" :class="criticalCriteria.can_trade ? 'green' : 'red'" style="height: 40px">
+              <hz-icon :name="criticalCriteria.can_trade ? 'check' : 'x'" small></hz-icon>{{ criticalCriteria.can_trade ? 'CAN TRADE' : 'NOT READY TO TRADE' }}
+            </span>
+            <span class="status-pill" :class="criticalCriteria.can_invest ? 'green' : 'red'" style="height: 40px">
+              <hz-icon :name="criticalCriteria.can_invest ? 'check' : 'x'" small></hz-icon>{{ criticalCriteria.can_invest ? 'CAN INVEST' : 'NOT READY TO INVEST' }}
+            </span>
+          </div>
 
-        <div class="card" style="border: 2px solid var(--accent);">
-          <h3 style="margin-top: 0; color: var(--accent);">Critical Criteria</h3>
-          <p class="text-muted" style="font-size: 0.85rem; margin: 0 0 0.75rem;">
-            <span class="badge blue">TRADE</span> requires first 3 &nbsp;|&nbsp;
-            <span class="badge green">INVEST</span> requires all 4
-          </p>
-          <div style="display: grid; gap: 0.5rem; margin-bottom: 1rem;">
-            <div style="display: flex; align-items: center; padding: 0.65rem 0.75rem; border-radius: 4px; background: var(--bg-3);"
-                 :style="{ borderLeft: '4px solid ' + (criticalCriteria.roe_strong ? 'var(--green)' : 'var(--red)') }">
-              <span class="badge blue" style="font-size: 0.7em; margin-right: 0.6rem; flex-shrink: 0;">TRADE</span>
-              <span style="flex: 1;">ROE &gt; 12%</span>
-              <span style="font-weight: 600;" :class="criticalCriteria.roe_strong ? 'text-green' : 'text-red'">{{ criticalCriteria.roe_strong ? 'PASS' : 'FAIL' }}</span>
-            </div>
-            <div style="display: flex; align-items: center; padding: 0.65rem 0.75rem; border-radius: 4px; background: var(--bg-3);"
-                 :style="{ borderLeft: '4px solid ' + (criticalCriteria.npm_positive ? 'var(--green)' : 'var(--red)') }">
-              <span class="badge blue" style="font-size: 0.7em; margin-right: 0.6rem; flex-shrink: 0;">TRADE</span>
-              <span style="flex: 1;">Net Profit Margin &gt; 0%</span>
-              <span style="font-weight: 600;" :class="criticalCriteria.npm_positive ? 'text-green' : 'text-red'">{{ criticalCriteria.npm_positive ? 'PASS' : 'FAIL' }}</span>
-            </div>
-            <div style="display: flex; align-items: center; padding: 0.65rem 0.75rem; border-radius: 4px; background: var(--bg-3);"
-                 :style="{ borderLeft: '4px solid ' + (criticalCriteria.sm_present ? 'var(--green)' : 'var(--red)') }">
-              <span class="badge blue" style="font-size: 0.7em; margin-right: 0.6rem; flex-shrink: 0;">TRADE</span>
-              <span style="flex: 1;">SM Holding &gt; 2%</span>
-              <span style="font-weight: 600;" :class="criticalCriteria.sm_present ? 'text-green' : 'text-red'">{{ criticalCriteria.sm_present ? 'PASS' : 'FAIL' }}</span>
-            </div>
-            <div style="display: flex; align-items: center; padding: 0.65rem 0.75rem; border-radius: 4px; background: var(--bg-3);"
-                 :style="{ borderLeft: '4px solid ' + (criticalCriteria.price_below_mos ? 'var(--green)' : 'var(--red)') }">
-              <span class="badge green" style="font-size: 0.7em; margin-right: 0.6rem; flex-shrink: 0;">INVEST</span>
-              <span style="flex: 1;">Price &lt; Margin of Safety</span>
-              <span style="font-weight: 600;" :class="criticalCriteria.price_below_mos ? 'text-green' : 'text-red'">{{ criticalCriteria.price_below_mos ? 'PASS' : 'FAIL' }}</span>
-            </div>
+          <h4 style="margin: 22px 0 10px">Technicals · check in TradingView</h4>
+          <div class="tech-ref">
+            <div><strong>RSI</strong> — Trade: &lt; 35 &amp; trending up · Invest: &lt; 40 &amp; trending up</div>
+            <div><strong>STO Slow</strong> — &lt; 20 · <strong>STO Cross</strong> — Fast over Slow</div>
+            <div><strong>Liquidity</strong> — Avg Daily Vol &gt; 10× your position size</div>
           </div>
-          <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 0.75rem;">
-            <div style="padding: 0.65rem; border-radius: 4px; text-align: center; font-weight: 700; font-size: 1.05em;"
-                 :style="{ background: criticalCriteria.can_trade ? 'rgba(0,200,100,0.12)' : 'rgba(200,50,50,0.12)', border: '1px solid ' + (criticalCriteria.can_trade ? 'var(--green)' : 'var(--red)') }"
-                 :class="criticalCriteria.can_trade ? 'text-green' : 'text-red'">
-              {{ criticalCriteria.can_trade ? 'CAN TRADE' : 'NOT READY TO TRADE' }}
-            </div>
-            <div style="padding: 0.65rem; border-radius: 4px; text-align: center; font-weight: 700; font-size: 1.05em;"
-                 :style="{ background: criticalCriteria.can_invest ? 'rgba(0,200,100,0.12)' : 'rgba(200,50,50,0.12)', border: '1px solid ' + (criticalCriteria.can_invest ? 'var(--green)' : 'var(--red)') }"
-                 :class="criticalCriteria.can_invest ? 'text-green' : 'text-red'">
-              {{ criticalCriteria.can_invest ? 'CAN INVEST' : 'NOT READY TO INVEST' }}
-            </div>
-          </div>
-        </div>
 
-        <div class="card">
-          <h3>Valuation Summary</h3>
-          <div v-if="valuation" style="display: grid; grid-template-columns: repeat(auto-fit, minmax(140px, 1fr)); gap: 1rem; margin-bottom: 1rem;">
-            <div style="padding: 0.75rem; border-radius: 4px; background: var(--bg-3); text-align: center;">
-              <div class="text-muted" style="font-size: 0.8rem; margin-bottom: 0.25rem;">Current Price</div>
-              <div style="font-weight: 600; font-size: 1.1em;">{{ fmtMoney(valuation.current_price) }}</div>
-            </div>
-            <div style="padding: 0.75rem; border-radius: 4px; background: var(--bg-3); text-align: center;">
-              <div class="text-muted" style="font-size: 0.8rem; margin-bottom: 0.25rem;">MOS Valuation</div>
-              <div style="font-weight: 600; font-size: 1.1em;">{{ fmtMoney(valuation.valuation_mos) }}</div>
-            </div>
-            <div style="padding: 0.75rem; border-radius: 4px; background: var(--bg-3); text-align: center;">
-              <div class="text-muted" style="font-size: 0.8rem; margin-bottom: 0.25rem;">Discount %</div>
-              <div style="font-weight: 600; font-size: 1.1em;" :class="valuation.discount_mos_pct >= 0 ? 'text-green' : 'text-red'">{{ (valuation.discount_mos_pct).toFixed(1) }}%</div>
-            </div>
-            <div style="padding: 0.75rem; border-radius: 4px; background: var(--bg-3); text-align: center;">
-              <div class="text-muted" style="font-size: 0.8rem; margin-bottom: 0.25rem;">Assessment</div>
-              <div style="font-weight: 600;"><span :class="assessmentClass(valuation.assessment)">{{ valuation.assessment }}</span></div>
-            </div>
+          <div class="card-head" style="margin: 22px 0 6px; padding-top: 16px; border-top: 1px solid var(--line)">
+            <hz-icon name="people" style="color: var(--muted)"></hz-icon>
+            <h3 style="font-size: 15px">Smart money <span class="muted" style="font-weight: 400">· top 10 by weight<template v-if="smHolders && smHolders.quarter"> · {{ smHolders.quarter }}</template></span></h3>
+            <div class="spacer"></div>
+            <span class="status-pill grey sm">validation, not a gate</span>
+            <button class="btn-ghost sm" @click="fetchSmartMoney" :disabled="!form.ticker || smLoading">{{ smLoading ? 'Loading…' : 'Refresh' }}</button>
           </div>
-          <div class="toolbar">
-            <button @click="openValuation" :disabled="!form.ticker || saving">{{ saving ? 'Saving...' : 'Edit Valuation →' }}</button>
-            <button v-if="valuationPreview" class="btn-ghost" @click="resetPrefilledValuation" :disabled="saving" title="Discard the prefilled valuation">Reset</button>
-            <span class="text-muted" v-if="!valuation">No valuation saved yet — clicking Edit Valuation will save your research first.</span>
-            <span class="text-muted" v-else-if="valuationPreview">From Prefill — saves automatically when you save this research (or use Edit Valuation).</span>
-            <span class="text-muted" v-else>Last saved: {{ valuation.valuation_date }}</span>
-          </div>
-        </div>
-
-        <div class="card">
-          <h3>Smart Money — {{ form.ticker || 'enter ticker' }} <span class="text-muted" style="font-weight: 400; font-size: 0.8rem;">(top 10 by weight)</span></h3>
-          <div class="toolbar">
-            <button @click="fetchSmartMoney" :disabled="!form.ticker || smLoading">
-              {{ smLoading ? 'Loading...' : 'Refresh' }}
-            </button>
-            <span class="text-muted" v-if="smHolders && smHolders.quarter">Quarter: {{ smHolders.quarter }}</span>
-          </div>
-          <div v-if="smHolders && (smHolders.holders.length || smHolders.exited.length)">
-            <div class="table-wrap"><table class="table">
+          <div v-if="smHolders && (smHolders.holders.length || smHolders.exited.length)" class="table-wrap">
+            <table class="table">
               <thead>
                 <tr>
                   <sort-th col="name" :sort="smSort" @sort="sortHolders">Guru</sort-th>
@@ -683,18 +664,71 @@ export const Research = {
                   <td><span class="text-red">Exited</span></td>
                 </tr>
               </tbody>
-            </table></div>
+            </table>
           </div>
-          <div class="empty" v-else-if="smHolders">No gurus hold {{ form.ticker }} this quarter.</div>
-          <div class="empty" v-else>Type a ticker and click Refresh.</div>
-        </div>
+          <p class="empty" v-else-if="smHolders">No gurus hold {{ form.ticker }} this quarter.</p>
+          <p class="empty" v-else>Type a ticker and press Refresh.</p>
+        </section>
 
-        <div class="card">
-          <h3>Notes &amp; Decision</h3>
-          <div class="field">
-            <label>Notes</label>
-            <textarea v-model="form.notes"></textarea>
+        <!-- 3 · Valuation -->
+        <section class="card" aria-labelledby="rs3">
+          <div class="sec-head">
+            <span class="sec-num" aria-hidden="true">3</span><h2 id="rs3">Valuation</h2>
+            <span class="muted small">equity multiple, 5 years</span>
+            <div class="grow"></div>
+            <button v-if="valuationPreview" class="btn-ghost" @click="resetPrefilledValuation" :disabled="saving" title="Discard the prefilled valuation">Reset</button>
+            <button class="btn-ghost" @click="openValuation" :disabled="!form.ticker || saving"><hz-icon name="calc" small></hz-icon>{{ saving ? 'Saving…' : 'Edit valuation' }}</button>
           </div>
+          <div v-if="valuation" class="val-tiles">
+            <div class="val-cell">
+              <p class="label">Current price</p>
+              <div class="num">{{ fmtMoney(valuation.current_price) }}</div>
+            </div>
+            <div class="val-cell hl">
+              <p class="label" style="color: var(--accent-soft)">MOS value</p>
+              <div class="num">{{ fmtMoney(valuation.valuation_mos) }}</div>
+            </div>
+            <div class="val-cell">
+              <p class="label">Discount</p>
+              <div class="num" :class="valuation.discount_mos_pct >= 0 ? 'text-green' : 'text-red'">{{ (valuation.discount_mos_pct).toFixed(1) }}%</div>
+            </div>
+            <div class="val-cell">
+              <p class="label">Assessment</p>
+              <div class="num" style="font-size: 17px"><span :class="assessmentClass(valuation.assessment)">{{ valuation.assessment }}</span></div>
+            </div>
+          </div>
+          <p class="muted small" style="margin: 0" v-if="!valuation">No valuation saved yet — Edit valuation saves this research first.</p>
+          <p class="muted small" style="margin: 0" v-else-if="valuationPreview">From Prefill — saved when you Confirm (or open Edit valuation).</p>
+          <p class="muted small" style="margin: 0" v-else>Last saved {{ valuation.valuation_date }}</p>
+        </section>
+
+        <!-- 4 · Label -->
+        <section class="card" aria-labelledby="rs4">
+          <div class="sec-head"><span class="sec-num" aria-hidden="true">4</span><h2 id="rs4">Label</h2></div>
+          <div class="seg" role="radiogroup" aria-label="Decision" style="margin-bottom: 18px">
+            <button v-for="d in decisions" :key="d.value" type="button" role="radio"
+                    :aria-checked="form.decision === d.value ? 'true' : 'false'"
+                    :class="{ on: form.decision === d.value }" @click="form.decision = d.value">{{ d.label }}</button>
+          </div>
+          <div class="field" style="margin: 0">
+            <label for="rs-notes">Notes</label>
+            <textarea id="rs-notes" v-model="form.notes"></textarea>
+          </div>
+          <p class="muted small" style="margin: 14px 0 0">TRADE and INVEST feed the Alerts Buy list automatically.</p>
+        </section>
+
+        <!-- Sticky verdict bar -->
+        <div class="action-bar" role="region" aria-label="Verdict">
+          <span class="icon-badge" :class="verdict.tone"><hz-icon :name="verdict.icon"></hz-icon></span>
+          <div class="verdict">
+            <p class="verdict-title">{{ verdict.title }} · {{ decisionLabel }}</p>
+            <p class="verdict-sub" v-if="saveError"><span class="text-red">{{ saveError }}</span></p>
+            <p class="verdict-sub" v-else>{{ verdict.sub }}</p>
+          </div>
+          <button class="btn-ghost" @click="cancel">Discard</button>
+          <button class="btn-primary confirm" :disabled="saving || !form.ticker" @click="saveAndReturn">
+            <hz-icon name="check" small></hz-icon>{{ saving ? 'Saving…' : 'Confirm' }}
+          </button>
         </div>
       </div>
 

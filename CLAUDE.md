@@ -43,7 +43,8 @@ cd Horizon
 ## Tech Stack
 
 - **Backend**: Flask (Python)
-- **Frontend**: Vue.js (reactive forms, live calculations)
+- **Frontend**: Vue 3.5.13 + Vue Router 4.5.0, pinned prod builds served from
+  `static/js/vendor/` (no CDN). See *Design system & app frame*.
 - **Databases**: 
   - `horizon.db` — your journal, research, trades, valuations
   - `smart_money.db` (imported) — guru holdings from SEC 13F filings
@@ -63,7 +64,7 @@ cd Horizon
 - `/api/valuation` — Equity multiple calculator (inputs: 5yr ROE, payout ratio, equity, shares; outputs: valuation + discount %)
 
 **Components** (Vue.js in `static/js/views/`)
-- Home, Market Check, Research, Watchlist, Trades, Smart Money, Settings
+- Home, Market Check, Research, Valuation, Trades (+ TradeImport), Alerts, Smart Money, Settings
 - Each has forms + real-time preview; results stored to horizon.db
 
 **Database** (`db.py`)
@@ -76,36 +77,31 @@ cd Horizon
 ## Key Features
 
 ### Home
-The daily glance, ordered by how often it changes. Nothing on it is typed in —
-every number is read from the tab that owns it, and every tile is a way through
-to that tab (click, or Enter when focused).
+The daily glance (§9.3). Nothing on it is typed in. Every number is read from
+the tab that owns it, and every card is a way through to that tab.
 
-- **Gate banner** — today's CAN TRADE / CAUTION / NO TRADE plus the position size
-  in dollars. Unchanged.
-- **Four tiles** — Researched, Open Trades, **Avg ROI**, **Return on Capital**.
-  The last two replaced "This Month ROI", which was noise: a month with no closed
-  trades reads 0% and a single trade swings it wildly. They answer different
-  questions on purpose — Avg ROI is the mean across every closed trade all-time
-  (each trade counts once, so it measures the *method*), ROC is this year's
-  realised P/L over portfolio value (weighted by money, so it measures the
-  *account*). Both come straight off `/api/trades/performance` as `avg_roi` /
-  `return_on_capital`; neither is recomputed here.
-- **Recent alerts** — the last 5 BUY / ADD / SELL the phone was actually sent,
-  from `/api/alerts/log`. Rows where `ok = 0` (a price fetch that failed) carry no
-  action and are filtered out — they're diagnostics, not something to act on, and
-  stay on the Alerts tab. Sorted by `sent_at`, not insertion order.
-- **Smart money freshness** — when the 13F data last ran, and whether the weekly
-  auto-update is on. This is the one thing on the app that goes stale silently.
-- **Technicals** — the Buy/Sell rule cards, now collapsed by default into a single
-  summary line (`Buy RSI < 35 · STO < 20 · fast over slow | …`) with the full cards
-  a click away. The alerts job checks these conditions itself now, so they're
-  reference material rather than a daily read; the open/closed choice is remembered
-  in `localStorage` under `horizon.home.rulesOpen`.
+- **Gate banner**: tone icon badge (green check / amber warn / red stop / grey
+  clock), headline, then risk · A$/lot · cap. It also holds a **next alert** box
+  from `/api/alerts/settings` → `next_check_at` (see below), saying whether the
+  slot runs before or after the close, or that push alerts are off.
+- **Tiles**:
+  - **Invested**: a ring against the 40–60% band. Open trades' cost × fx ÷
+    portfolio, with `bandNote` text such as "8 pts under band".
+  - **Positions · lots**: open trades, and lots at today's lot % via `lotsFor`.
+  - **Avg ROI** and **Return on capital**: both from `/api/trades/performance`
+    (`avg_roi`, `return_on_capital`). Avg ROI is per trade, so it measures the
+    method. ROC is money-weighted for the year, so it measures the account.
+- **Recent alerts**: the last 5 BUY/ADD/SELL from `/api/alerts/log` that were
+  actually sent (`ok = 0` rows are dropped). Each row has an action pill
+  (BUY green, ADD blue, SELL red, EXIT amber) and a provisional pill.
+- **Data freshness**: 13F age pill (green ≤8 days, amber ≤15, red after) plus
+  the weekly auto-update state.
+- **Technicals**: rule cards, collapsed by default (`horizon.home.rulesOpen`).
 
-Everything loads in one parallel batch on mount, and each call is allowed to fail
-on its own (one dead endpoint blanks its own tile rather than the page). Nothing
-here touches the network beyond the local API — no price fetches, so Home stays
-instant.
+One parallel batch on mount; each call may fail on its own; no price fetches.
+Not built yet:
+- Today's actions with Done ticks, and the Account vs SPY chart (later steps).
+- Terry import freshness (step 8).
 
 ### Market Check
 - 6 indicators once per day → get YES/NO to trade + position size %
@@ -120,6 +116,17 @@ instant.
   save. Cap stays `max_position_pct` (5%).
 
 ### Research
+- **Edit view, numbered sections (§9.4)**:
+  1. Prefill
+  2. Checklist: score meter, critical-criteria rows tagged TRADE/INVEST, smart
+     money
+  3. Valuation
+  4. Label: Decision seg + notes
+
+  A sticky **action bar** shows the live verdict (CAN INVEST / CAN TRADE / NOT
+  READY) with Discard / Confirm. On phone it sits above the tab bar.
+- **`/research?ticker=X`** (what the top-bar search pushes) opens that ticker's
+  latest entry, or a new form prefilled with it, then clears the query.
 - Checklist template (fundamentals + technicals)
 - **Valuation calculator**: Enter 5yr ROE, payout ratio (%), required return → get valuation, equity multiplier, over/undervalued %
   - Uses equity multiple method (no discounted cash flow)
@@ -130,6 +137,10 @@ instant.
 - TRADE/INVEST decisions feed the Alerts Buy list automatically (no watch button)
 
 ### Trades
+- **Open positions as cards (§9.5)**, largest first. Each card shows lots at
+  today's lot %, "X% of 5%", a meter toward the cap (amber over it), and shares @
+  price. Click a card to edit it; Delete is in the edit modal. Closed trades stay
+  a table.
 - Log entry (ticker, date, price, shares)
 - Log exit → auto-calculates ROI, P&L, win/loss
 - View historical trades + monthly performance
@@ -201,6 +212,72 @@ docker compose down             # Stop
 - Valuation formula: Equity Multiplier = (r/req)² + (d/req)×(1+r/req) where r=reinvested%, d=distributed%, req=required_return%
 - Payout inputs: Accept percentages (27, not 0.27); frontend converts ÷100 before API
 - MOS: Applies 10% discount to ROE only; payout stays at median
+
+## Design system & app frame (step 3, spec §9)
+
+**Tokens** live on `:root` in `static/css/main.css`:
+- Colours: `--bg`, `--surface`, `--card`, `--raised`, `--field`, `--line`,
+  `--text`, `--muted`, `--accent`, `--btn`, `--green`, `--red`, `--amber`,
+  `--yellow`, plus `-tint` variants.
+- Spacing `--s-1..7`, radii `--r-card/ctl/field/pill`, type `--fs-*`, frame
+  `--sidebar-w`, `--tabbar-h`, `--safe-top/bottom`.
+
+The pre-redesign names (`--bg-2`, `--border`, `--text-2`, `--orange`, `--radius`…)
+are kept as aliases, so the old markup in the views still themes correctly. Use
+the new names in new code.
+
+Shared components are CSS classes:
+- Containers: `.card`, `.stat-tile`, `.list`/`.list-row`, `.callout`,
+  `.action-bar` (sticky).
+- Status: `.status-pill` (green/red/amber/blue/grey/yellow), `.icon-badge`,
+  `.dot`.
+- Controls: `.toggle-row` and `.check-inline` (a checkbox styled as a switch),
+  `.seg`/`.subtabs`.
+- Sections and gauges: `.sec-head` + `.sec-num` (numbered section), `.meter`,
+  `.ring`.
+- `.hide-phone` drops restating table columns on phone.
+
+Colour is never used alone: every tone comes with an icon or a label.
+
+**`static/js/ui.js`** holds pure helpers (no Vue, no DOM) so they're testable
+under Node:
+- `ICONS`: the mock-up's stroke icons, rendered by the global
+  `<hz-icon name>` component.
+- `NAV`/`TAB_COUNT`, `navActive`, `navTitle`.
+- `gateTone`/`gateIcon`/`gatePill`, `riskTone`, `actionTone`.
+- `lotsFor`, `capFill`, `ringGeometry`, `bandNote`, `fmtLocalWhen`.
+
+**Frame** (`templates/index.html` + root component in `app.js`):
+- **Desktop (≥900px)**: icon sidebar (Home · Market · Research · Trades · Alerts
+  · Smart Money, Settings at the bottom) with a filled-pill active state.
+- **Top bar**: ticker search (pushes `/research?ticker=`), the gate pill
+  (`CAN TRADE · MED · A$163/lot`, popover with the detail) and the bell.
+- **Bell**: last 5 sent alerts. "New" counts those since it was last opened,
+  stored in `localStorage` `horizon.bell.seen`.
+- **Phone (<900px)**: bottom tab bar of the first five, with **More** (Smart
+  Money, Settings) as a sheet. The gate pill shortens to `MED · A$163`. Inputs
+  are 16px so iOS doesn't zoom. Route changes scroll to top and close popovers.
+
+**Pinned prod Vue matters.** The old unpkg dev build only *warned* on a template
+compile error; the prod build throws, and the tab renders blank. One such error
+was already in the code (a `v-else` whose `v-if` sat on the `<table>` inside
+`.table-wrap`), and it blanked Smart Money. The template-compile test exists to
+catch the next one.
+
+**Home Screen web app (§9.2)**:
+- Meta tags: `apple-mobile-web-app-capable`, status bar `black-translucent`,
+  `viewport-fit=cover`.
+- `/manifest.webmanifest` (served as `application/manifest+json`, standalone,
+  theme `#121826`).
+- Icons in `static/icons/` (180 apple-touch, 192, 512, maskable 512; white H on
+  `#2f6fe8`).
+- `env(safe-area-inset-*)` padding under the top bar, tab bar, sticky action bar
+  and sheets/modals.
+
+**`next_check_at`** (`alert_job.next_check_at()`, on `GET /api/alerts/settings`):
+the next daily slot as an aware ET datetime, skipping Saturday and Sunday. NYSE
+holidays come with step 4. Home and Settings show it in the device's own zone
+via `fmtLocalWhen` ("Tue 1 Dec, 8:20 am").
 
 ## Importing from the broker (`ibkr_import.py`, `routes/trade_import.py`)
 
@@ -366,7 +443,7 @@ hand also works, but the next CSV that touches that position will re-derive the
 columns the importer owns (entry/exit dates, prices, share count, fees) — notes,
 strategy and sector are never overwritten.
 
-**Tests**: `venv/bin/python -m unittest discover -s tests -t .` — 75 cases across
+**Tests**: `venv/bin/python -m unittest discover -s tests -t .` — 93 cases across
 the importer, the alert catch-up and sizing (`tests/test_sizing.py`: lot tier,
 Tiered fees, Account Summary NAV). The importer's cover re-imports, overlapping
 windows, both import orders, scale-ins, sell-outs, partial exits in both shapes,
@@ -374,7 +451,15 @@ adoption of hand-logged rows, delete-and-rebuild, each question, and the Activit
 Statement (Order rows only, per-block commissions, NAV extraction and its
 fallback). `tests/test_signal_catchup.py` covers the alert window: a weekend-old
 signal pushed, an out-of-window one skipped with the watermark still advancing, a
-duplicate refused, and a failed send left to retry.
+duplicate refused, and a failed send left to retry. `tests/test_ui.py` (step 3)
+covers the following:
+- It compiles every view template and the `#app` frame with the vendored prod
+  Vue (`tests/js/compile_views.mjs`).
+- It runs the `ui.js` helpers (`tests/js/ui_cases.mjs`); both of these need
+  Node and are skipped without it.
+- It checks there are no CDN scripts, the pinned versions, the manifest and its
+  icon sizes, the web-app meta tags, the safe-area insets and the `:root` tokens,
+  the manifest route, and `next_check_at` skipping weekends.
 
 **Live NAV from the connector.** `CLAUDE_PROMPT` also asks for
 `get_account_summary`, emitted as an `Account Summary,Header,net_liquidation,currency`

@@ -244,7 +244,7 @@ export const SmartMoney = {
               {{ guruResult.guru.name }}
               <span class="text-muted">— {{ guruResult.guru.firm }} · Quarter {{ guruResult.quarter || 'N/A' }}</span>
             </h3>
-            <div class="table-wrap"><table class="table" v-if="guruResult.holdings.length">
+            <div class="table-wrap" v-if="guruResult.holdings.length"><table class="table">
               <thead>
                 <tr>
                   <sort-th col="ticker" :sort="guruSort" @sort="sortGuru">Ticker</sort-th>

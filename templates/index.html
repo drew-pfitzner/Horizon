@@ -3,58 +3,127 @@
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
-  <meta name="theme-color" content="#0e1117">
+  <meta name="theme-color" content="#121826">
+  <meta name="color-scheme" content="dark">
+  <!-- Home Screen web app: runs standalone, no Safari bars. -->
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+  <meta name="apple-mobile-web-app-title" content="Horizon">
+  <meta name="format-detection" content="telephone=no">
+  <link rel="manifest" href="/manifest.webmanifest">
+  <link rel="apple-touch-icon" href="/static/icons/apple-touch-icon.png">
+  <link rel="icon" type="image/png" sizes="192x192" href="/static/icons/icon-192.png">
   <title>Horizon</title>
   <link rel="stylesheet" href="/static/css/main.css">
-  <script src="https://unpkg.com/vue@3/dist/vue.global.js"></script>
-  <script src="https://unpkg.com/vue-router@4/dist/vue-router.global.js"></script>
+  <!-- Pinned and served locally (§9.1): no CDN, no unpinned dev build. -->
+  <script src="/static/js/vendor/vue.global.prod.js"></script>
+  <script src="/static/js/vendor/vue-router.global.prod.js"></script>
   <script src="/static/js/vendor/qrcode.js"></script>
 </head>
 <body>
   {% raw %}
-  <div id="app">
-    <header class="topbar">
-      <div class="brand">
-        <span class="brand-mark">●</span>
-        <router-link to="/" class="brand-text">Horizon</router-link>
-      </div>
-      <button class="hamburger" @click="mobileMenuOpen = !mobileMenuOpen">☰</button>
-      <nav class="nav" :class="{ 'mobile-open': mobileMenuOpen }">
-        <router-link to="/" exact-active-class="active" @click="mobileMenuOpen = false">Home</router-link>
-        <router-link to="/market-check" active-class="active" @click="mobileMenuOpen = false">Market</router-link>
-        <router-link to="/research" active-class="active" @click="mobileMenuOpen = false">Research</router-link>
-        <router-link to="/alerts" active-class="active" @click="mobileMenuOpen = false">Alerts</router-link>
-        <router-link to="/trades" active-class="active" @click="mobileMenuOpen = false">Trades</router-link>
-        <router-link to="/smart-money" active-class="active" @click="mobileMenuOpen = false">Smart Money</router-link>
-        <router-link to="/settings" active-class="active" @click="mobileMenuOpen = false">Settings</router-link>
-      </nav>
-      <div class="gate" :class="[gateClass, { open: gatePopOpen }]" v-if="gate"
-           @click="gatePopOpen = !gatePopOpen" @mouseleave="gatePopOpen = false">
-        <span class="dot"></span>
-        <span class="label">{{ gateLabel }}</span>
-        <span class="size" v-if="gate.position_size_pct != null">{{ gate.position_size_pct }}%</span>
-        <div class="gate-pop" @click.stop>
-          <div class="gate-pop-head" :class="gateClass">{{ gateHeadline }}</div>
-          <div class="gate-pop-sub">{{ gateSub }}</div>
-          <div v-if="gateSizeBase != null" class="gate-pop-amounts">
-            <span class="amt">{{ fmtCcy(gateSizeBase, gateBaseCcy) }} <small>{{ gateBaseCcy }}</small></span>
-            <span v-if="gateShowQuote && gateSizeQuote != null" class="amt">≈ {{ fmtCcy(gateSizeQuote, 'USD') }} <small>USD</small></span>
-          </div>
-          <div v-if="gateShowQuote && gateRate != null && gateSizeBase != null" class="gate-pop-meta">
-            USD/{{ gateBaseCcy }} @ {{ gateRate.toFixed(4) }}
-          </div>
-          <div v-if="gateMaxBase != null" class="gate-pop-meta">
-            Max {{ maxPositionPct }}% = {{ fmtCcy(gateMaxBase, gateBaseCcy) }}<span v-if="gateShowQuote && gateMaxQuote != null"> ≈ {{ fmtCcy(gateMaxQuote, 'USD') }} USD</span>
-          </div>
-          <div v-if="gateSizeBase == null && gate.crash_risk === 'OK'" class="gate-pop-meta">
-            Set a portfolio value in Settings to see dollar sizing.
+  <div id="app" class="frame">
+    <!-- Desktop: icon sidebar with a filled-pill active state. -->
+    <nav class="sidebar" aria-label="Main">
+      <router-link to="/" class="brand-tile" aria-label="Horizon home">H</router-link>
+      <router-link v-for="n in navMain" :key="n.to" :to="n.to" class="side-link"
+                   :class="{ on: isActive(n) }" :aria-current="isActive(n) ? 'page' : null">
+        <hz-icon :name="n.icon"></hz-icon><span>{{ n.short || n.label }}</span>
+      </router-link>
+      <div class="grow"></div>
+      <router-link to="/settings" class="side-link" :class="{ on: isActive(navSettings) }"
+                   :aria-current="isActive(navSettings) ? 'page' : null">
+        <hz-icon name="settings"></hz-icon><span>Settings</span>
+      </router-link>
+    </nav>
+
+    <div class="frame-main">
+      <header class="topbar">
+        <router-link to="/" class="brand-tile brand-tile-sm" aria-label="Horizon home">H</router-link>
+        <p class="topbar-title">{{ pageTitle }}</p>
+        <form class="search" role="search" @submit.prevent="searchTicker">
+          <label for="hz-search" class="sr-only">Ticker search</label>
+          <hz-icon name="search" class="search-icon"></hz-icon>
+          <input id="hz-search" type="search" v-model="searchQ" autocomplete="off" autocapitalize="characters"
+                 spellcheck="false" enterkeyhint="go" placeholder="Search a ticker, jump to Research">
+        </form>
+        <div class="grow"></div>
+
+        <div class="gate-wrap" v-if="gate !== undefined" @mouseleave="gatePopOpen = false">
+          <button type="button" class="pill gate-pill" :class="gateTone" @click="gatePopOpen = !gatePopOpen"
+                  :aria-expanded="gatePopOpen ? 'true' : 'false'" aria-haspopup="dialog">
+            <hz-icon :name="gateIcon" small></hz-icon>
+            <span class="gate-long">{{ gatePill }}</span>
+            <span class="gate-short">{{ gatePillShort }}</span>
+          </button>
+          <div class="popover gate-pop" v-if="gatePopOpen" role="dialog" aria-label="Market gate">
+            <div class="gate-pop-head" :class="gateTone">{{ gateHeadline }}</div>
+            <div class="gate-pop-sub">{{ gateSub }}</div>
+            <div v-if="gateSizeBase != null" class="gate-pop-amounts">
+              <span class="amt">{{ fmtCcy(gateSizeBase, gateBaseCcy) }} <small>{{ gateBaseCcy }}</small></span>
+              <span v-if="gateShowQuote && gateSizeQuote != null" class="amt">≈ {{ fmtCcy(gateSizeQuote, 'USD') }} <small>USD</small></span>
+            </div>
+            <div v-if="gateShowQuote && gateRate != null && gateSizeBase != null" class="gate-pop-meta">
+              USD/{{ gateBaseCcy }} @ {{ gateRate.toFixed(4) }}
+            </div>
+            <div v-if="gateMaxBase != null" class="gate-pop-meta">
+              Max {{ maxPositionPct }}% = {{ fmtCcy(gateMaxBase, gateBaseCcy) }}<span v-if="gateShowQuote && gateMaxQuote != null"> ≈ {{ fmtCcy(gateMaxQuote, 'USD') }} USD</span>
+            </div>
+            <div v-if="gateSizeBase == null && gate && gate.crash_risk === 'OK'" class="gate-pop-meta">
+              Set a portfolio value in Settings to see dollar sizing.
+            </div>
+            <router-link to="/market-check" class="pop-link" @click="gatePopOpen = false">Market Check ›</router-link>
           </div>
         </div>
-      </div>
-    </header>
-    <main class="content">
-      <router-view :gate="gate" @gate-updated="loadGate"></router-view>
-    </main>
+
+        <div class="bell-wrap">
+          <button type="button" class="icon-tile" @click="toggleBell" :aria-expanded="bellOpen ? 'true' : 'false'"
+                  :aria-label="bellNew ? 'Last alerts, ' + bellNew + ' new' : 'Last alerts'">
+            <hz-icon name="bell"></hz-icon>
+            <span v-if="bellNew" class="bell-count" aria-hidden="true">{{ bellNew }}</span>
+          </button>
+          <div class="popover bell-pop" v-if="bellOpen" role="dialog" aria-label="Last alerts">
+            <div class="pop-title">Last alerts</div>
+            <ul v-if="bellRows.length" class="list">
+              <li v-for="r in bellRows" :key="r.id" class="list-row compact">
+                <span class="status-pill" :class="actionTone(r.action)">{{ r.action }}</span>
+                <div class="list-main">
+                  <div class="list-title">{{ r.ticker }}</div>
+                  <div class="list-sub">{{ fmtDaysSince(r.sent_at) }}<template v-if="r.provisional"> · provisional</template></div>
+                </div>
+              </li>
+            </ul>
+            <p v-else class="muted small">No alerts sent yet.</p>
+            <router-link to="/alerts" class="pop-link" @click="bellOpen = false">All alerts ›</router-link>
+          </div>
+        </div>
+      </header>
+
+      <main class="content">
+        <router-view :gate="gate" @gate-updated="loadGate"></router-view>
+      </main>
+    </div>
+
+    <!-- iPhone: bottom tab bar; the rest sits under More. -->
+    <nav class="tabbar" aria-label="Main">
+      <router-link v-for="n in navTabs" :key="n.to" :to="n.to" class="tab"
+                   :class="{ on: isActive(n) }" :aria-current="isActive(n) ? 'page' : null">
+        <span class="tab-pill"><hz-icon :name="n.icon"></hz-icon></span>{{ n.label }}
+      </router-link>
+      <button type="button" class="tab" :class="{ on: moreActive || moreOpen }" @click="moreOpen = !moreOpen"
+              :aria-expanded="moreOpen ? 'true' : 'false'">
+        <span class="tab-pill"><hz-icon name="more"></hz-icon></span>More
+      </button>
+    </nav>
+    <div class="sheet-backdrop" v-if="moreOpen" @click="moreOpen = false"></div>
+    <div class="sheet" v-if="moreOpen" role="dialog" aria-label="More">
+      <router-link v-for="n in navMore" :key="n.to" :to="n.to" class="list-row sheet-row" @click="moreOpen = false">
+        <span class="icon-badge blue"><hz-icon :name="n.icon"></hz-icon></span>
+        <span class="list-main list-title">{{ n.label }}</span>
+        <span class="chev" aria-hidden="true">›</span>
+      </router-link>
+    </div>
   </div>
   {% endraw %}
   <script type="module" src="/static/js/app.js"></script>

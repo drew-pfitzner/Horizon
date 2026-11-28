@@ -535,6 +535,21 @@ def _next_check_delay(now_et):
     return max(1.0, (target - now_et).total_seconds())
 
 
+def next_check_at(now_et=None):
+    """When the daily slot next runs on a trading weekday, as an aware ET
+    datetime. The scheduler wakes every day, but a Saturday or Sunday slot has no
+    new bar to push, so the answer the app shows ("next alert") skips them. NYSE
+    holidays are not skipped yet (step 4 of the spec brings the calendar)."""
+    now_et = now_et or datetime.now(ET)
+    hh, mm = _check_time()
+    target = now_et.replace(hour=hh, minute=mm, second=0, microsecond=0)
+    if target <= now_et:
+        target += timedelta(days=1)
+    while target.weekday() >= 5:
+        target += timedelta(days=1)
+    return target
+
+
 def _loop():
     # On boot: catch up immediately on anything missed while the box was off.
     if get_setting("alert_enabled", False):

@@ -6,13 +6,19 @@ import { Alerts } from "./views/Alerts.js";
 import { Trades } from "./views/Trades.js";
 import { SmartMoney } from "./views/SmartMoney.js";
 import { Settings } from "./views/Settings.js";
-import { get, isoToday, fmtCcy, fxRate } from "./utils.js";
+import { get, isoToday, fmtCcy, fxRate, fmtDaysSince } from "./utils.js";
+import { ICONS, NAV, TAB_COUNT, navActive, navTitle, gateTone, gateIcon, gatePill, actionTone } from "./ui.js";
+
+const BELL_ROWS = 5;
+const BELL_KEY = "horizon.bell.seen";
+function readSeen() { try { return localStorage.getItem(BELL_KEY) || ""; } catch (e) { return ""; } }
 
 const { createApp } = Vue;
 const { createRouter, createWebHashHistory } = VueRouter;
 
 const router = createRouter({
   history: createWebHashHistory(),
+  scrollBehavior(to, from, saved) { return saved || { top: 0 }; },
   routes: [
     { path: "/", component: Home },
     { path: "/market-check", component: MarketCheck },
@@ -29,23 +35,28 @@ const router = createRouter({
 
 const app = createApp({
   data() {
-    return { gate: null, mobileMenuOpen: false, gatePopOpen: false,
+    return { gate: undefined, gatePopOpen: false, moreOpen: false,
+             bellOpen: false, alerts: [], bellSeen: readSeen(),
+             searchQ: "",
              portfolio: { value: 0, currency: "AUD" }, maxPositionPct: 5, fxRates: {} };
   },
   computed: {
-    gateClass() {
-      if (!this.gate) return "unknown";
-      const r = (this.gate.crash_risk || "").toLowerCase();
-      return r || "unknown";
+    path() { return this.$route.path; },
+    navMain() { return NAV.filter(n => n.to !== "/settings"); },
+    navSettings() { return NAV.find(n => n.to === "/settings"); },
+    navTabs() { return NAV.slice(0, TAB_COUNT); },
+    navMore() { return NAV.slice(TAB_COUNT); },
+    moreActive() { return this.navMore.some(n => this.isActive(n)); },
+    pageTitle() { return navTitle(this.path); },
+
+    gateTone() { return gateTone(this.gate); },
+    gateIcon() { return gateIcon(this.gate); },
+    gatePillParts() {
+      const lot = this.gateSizeBase != null ? fmtCcy(this.gateSizeBase, this.gateBaseCcy) : null;
+      return gatePill(this.gate, lot);
     },
-    gateLabel() {
-      if (!this.gate) return "NO CHECK TODAY";
-      if (this.gate.crash_risk === "OK") return `CAN TRADE — ${this.gate.position_size_level || "?"}`;
-      if (this.gate.crash_risk === "CAUTION") return "CAUTION";
-      if (this.gate.crash_risk === "NO_TRADE") return "NO TRADE";
-      return "—";
-    },
-    // Hover popover: headline + per-stock position size in dollar terms.
+    gatePill() { return this.gatePillParts.long; },
+    gatePillShort() { return this.gatePillParts.short; },
     gateHeadline() {
       if (!this.gate) return "NO CHECK";
       if (this.gate.crash_risk === "OK") return "CAN TRADE";
@@ -54,9 +65,9 @@ const app = createApp({
       return "—";
     },
     gateSub() {
-      if (!this.gate) return "Run today's market check.";
-      const lvl = this.gate.position_size_level;
+      if (!this.gate) return "Run today's Market Check to set the gate.";
       if (this.gate.crash_risk === "OK") {
+        const lvl = this.gate.position_size_level;
         return lvl ? `${lvl} — ${this.gate.position_size_pct}% per stock (max ${this.maxPositionPct}%)` : "Cleared to trade.";
       }
       if (this.gate.crash_risk === "CAUTION") return "Crash signals mixed — proceed with care.";
@@ -87,8 +98,41 @@ const app = createApp({
       if (this.gateMaxBase == null || this.gateRate == null) return null;
       return this.gateMaxBase * this.gateRate;
     },
+
+    // Bell: the last BUY/ADD/SELL the phone was actually sent (failed price
+    // fetches carry no action and stay on the Alerts tab). "New" = sent since the
+    // bell was last opened on this device.
+    bellRows() {
+      return (this.alerts || [])
+        .filter(r => r.ok && r.action)
+        .sort((a, b) => String(b.sent_at || "").localeCompare(String(a.sent_at || "")))
+        .slice(0, BELL_ROWS);
+    },
+    bellNew() {
+      return this.bellRows.filter(r => String(r.sent_at || "") > this.bellSeen).length;
+    },
+  },
+  watch: {
+    $route() { this.gatePopOpen = false; this.bellOpen = false; this.moreOpen = false; },
   },
   methods: {
+    isActive(item) { return navActive(item, this.path); },
+    actionTone,
+    fmtDaysSince,
+    searchTicker() {
+      const t = (this.searchQ || "").trim().toUpperCase();
+      if (!t) return;
+      this.searchQ = "";
+      document.activeElement && document.activeElement.blur && document.activeElement.blur();
+      this.$router.push({ path: "/research", query: { ticker: t } });
+    },
+    toggleBell() {
+      this.bellOpen = !this.bellOpen;
+      if (this.bellOpen && this.bellRows.length) {
+        this.bellSeen = String(this.bellRows[0].sent_at || "");
+        try { localStorage.setItem(BELL_KEY, this.bellSeen); } catch (e) { /* private mode */ }
+      }
+    },
     async loadGate() {
       try {
         const data = await get(`/api/market-check/today?date=${isoToday()}`);
@@ -97,6 +141,10 @@ const app = createApp({
         console.error("loadGate", e);
         this.gate = null;
       }
+    },
+    async loadAlerts() {
+      try { this.alerts = await get(`/api/alerts/log?limit=${BELL_ROWS * 4}`) || []; }
+      catch (e) { this.alerts = []; }
     },
     async loadPortfolioFx() {
       try {
@@ -113,8 +161,16 @@ const app = createApp({
   },
   setup() { return { fmtCcy }; },
   async mounted() {
-    await Promise.all([this.loadGate(), this.loadPortfolioFx()]);
+    await Promise.all([this.loadGate(), this.loadPortfolioFx(), this.loadAlerts()]);
   },
+});
+
+// <hz-icon name="bell"> — the mock-up's stroke icons, inheriting currentColor.
+// Decorative by default (aria-hidden); pass `small` for the 16px size.
+app.component("hz-icon", {
+  props: { name: { type: String, required: true }, small: { type: Boolean, default: false } },
+  computed: { paths() { return ICONS[this.name] || ""; } },
+  template: `<svg class="i" :class="{ 'i-sm': small }" viewBox="0 0 24 24" aria-hidden="true" focusable="false" v-html="paths"></svg>`,
 });
 
 // Global sortable table header component.

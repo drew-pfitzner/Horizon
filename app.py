@@ -1,5 +1,5 @@
 import os
-from flask import Flask, render_template
+from flask import Flask, render_template, send_from_directory
 from config import PORT
 from db import init_db
 from routes.market_check import bp as market_check_bp
@@ -32,6 +32,14 @@ def create_app():
     app.register_blueprint(prefill_bp, url_prefix="/api/prefill")
     app.register_blueprint(alerts_bp, url_prefix="/api/alerts")
     app.register_blueprint(market_data_bp, url_prefix="/api/market-data")
+
+    # Home Screen web app manifest. Served from the root (not /static) so its
+    # scope covers the whole app, with the registered media type.
+    @app.route("/manifest.webmanifest")
+    def manifest():
+        resp = send_from_directory(app.static_folder, "manifest.webmanifest")
+        resp.mimetype = "application/manifest+json"
+        return resp
 
     @app.route("/")
     @app.route("/<path:path>")

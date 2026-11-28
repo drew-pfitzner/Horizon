@@ -77,6 +77,7 @@ def get_settings():
         "ntfy_topic": get_setting("ntfy_topic", ""),
         "alert_enabled": get_setting("alert_enabled", False),
         "alert_check_time": get_setting("alert_check_time", "16:20"),
+        "next_check_at": alert_job.next_check_at().isoformat(),
         "alert_research_max_months": watch_sync.max_research_months(),
         "alert_catchup_days": alert_job.catchup_days(),
         "signal": _clean_signal(get_setting("alert_signal", None)),

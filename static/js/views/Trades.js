@@ -1,10 +1,12 @@
 import { get, post, put, del, isoToday, fmtDate, fmtMoney, fmtPct, fmtNum, fmtShares, sortRows, toggleSortState } from "../utils.js";
 import { TradeImport } from "./TradeImport.js";
+import { lotsFor, capFill } from "../ui.js";
 
 const MONTHS = ["Jan","Feb","Mar","Apr","May","Jun","Jul","Aug","Sep","Oct","Nov","Dec"];
 
 export const Trades = {
   components: { TradeImport },
+  props: ["gate"],
   data() {
     return {
       tab: "log",
@@ -51,6 +53,16 @@ export const Trades = {
     year() { this.loadPerf(); },
   },
   computed: {
+    // Open positions render as cards (§9.5); the table below is closed trades.
+    openPositions() {
+      return this.trades.filter(t => !t.exit_date)
+        .sort((a, b) => (this.livePosPct(b) || 0) - (this.livePosPct(a) || 0));
+    },
+    closedTrades() { return this.sortedTrades.filter(t => t.exit_date); },
+    lotPct() {
+      const g = this.gate;
+      return g && g.crash_risk === "OK" && g.position_size_pct ? Number(g.position_size_pct) : null;
+    },
     sortedTrades() {
       if (this.logSort.key) return sortRows(this.trades, this.logSort.key, this.logSort.dir);
       return [...this.trades].sort((a, b) => {
@@ -202,6 +214,13 @@ export const Trades = {
       const notional = t.entry_price * t.shares;
       const cost = notional + this.resolveFee(t.entry_price, t.shares, t.entry_fee);
       return (cost * fx) / this.portfolio.value * 100;
+    },
+    posLots(t) { return lotsFor(this.livePosPct(t), this.lotPct); },
+    posFill(t) { return capFill(this.livePosPct(t), this.maxPositionPct) * 100; },
+    posTone(t) {
+      const p = this.livePosPct(t);
+      if (p == null) return "blue";
+      return p > this.maxPositionPct ? "amber" : "blue";
     },
     posCellClass(t) {
       const pct = this.livePosPct(t);
@@ -376,7 +395,37 @@ export const Trades = {
       <trade-import v-if="tab === 'import'" @imported="onImported"></trade-import>
 
       <div v-if="tab === 'log'">
-        <div class="card" v-if="sortedTrades.length">
+        <div class="section-title" v-if="openPositions.length">
+          <h2>Open positions</h2><span class="status-pill sm grey">{{ openPositions.length }}</span>
+        </div>
+        <div class="positions" v-if="openPositions.length">
+          <div v-for="t in openPositions" :key="'o' + t.id" class="card position-card" role="button" tabindex="0"
+               @click="openEdit(t)" @keyup.enter="openEdit(t)">
+            <div class="pos-head">
+              <span class="pos-ticker">{{ t.ticker }}</span>
+              <span class="pos-co">{{ t.company_name }}</span>
+              <span class="badge">{{ t.strategy }}</span>
+            </div>
+            <div class="pos-line">
+              <template v-if="posLots(t) != null">{{ posLots(t) }} lot{{ posLots(t) === 1 ? '' : 's' }} · </template>
+              <template v-if="livePosPct(t) != null"><strong :class="{ 'text-orange': livePosPct(t) > maxPositionPct }">{{ livePosPct(t).toFixed(1) }}%</strong> of {{ maxPositionPct }}%</template>
+              <span v-else class="muted">set a portfolio value to size it</span>
+              <span v-if="livePosPct(t) != null && livePosPct(t) > maxPositionPct" class="text-orange"> · over cap</span>
+            </div>
+            <div class="meter" role="img" :aria-label="livePosPct(t) != null ? livePosPct(t).toFixed(1) + '% of the ' + maxPositionPct + '% cap' : 'size unknown'">
+              <div class="meter-fill" :class="posTone(t)" :style="{ width: posFill(t) + '%' }"></div>
+            </div>
+            <div class="pos-meta">
+              <span>{{ fmtShares(t.shares) }} @ {{ fmtMoney(t.entry_price) }} <span class="badge">{{ t.currency || 'USD' }}</span></span>
+              <span>since {{ fmtDate(t.entry_date) }}</span>
+            </div>
+          </div>
+        </div>
+
+        <div class="section-title" v-if="closedTrades.length">
+          <h2>Closed trades</h2><span class="status-pill sm grey">{{ closedTrades.length }}</span>
+        </div>
+        <div class="card" v-if="closedTrades.length">
           <div class="table-wrap"><table class="table">
             <thead>
               <tr>
@@ -396,7 +445,7 @@ export const Trades = {
               </tr>
             </thead>
             <tbody>
-              <tr v-for="t in sortedTrades" :key="t.id" class="clickable" @click="openEdit(t)">
+              <tr v-for="t in closedTrades" :key="t.id" class="clickable" @click="openEdit(t)">
                 <td>
                   <strong>{{ t.ticker }}</strong>
                   <div class="text-muted" style="font-size: 0.8rem;">{{ t.company_name }}</div>
@@ -421,13 +470,13 @@ export const Trades = {
                 </td>
                 <td><span :class="winLossClass(t.win_loss)">{{ t.win_loss || 'HOLD' }}</span></td>
                 <td>
-                  <button class="btn-danger" @click.stop="askDelete(t)" title="Delete">Delete</button>
+                  <button class="btn-danger sm" @click.stop="askDelete(t)" title="Delete">Delete</button>
                 </td>
               </tr>
             </tbody>
           </table></div>
         </div>
-        <div class="empty" v-else>No trades yet. Click "+ Log Trade" to start.</div>
+        <div class="empty" v-if="!trades.length">No trades yet. Click "+ Log Trade" to start.</div>
       </div>
 
       <div v-if="tab === 'perf' && perf">
@@ -671,6 +720,7 @@ export const Trades = {
 
           <div class="modal-actions">
             <span :class="messageClass" style="margin-right: auto;">{{ message }}</span>
+            <button v-if="modalMode === 'edit' && form.id" class="btn-danger" @click="askDelete(form); closeModal()">Delete</button>
             <button @click="closeModal">Cancel</button>
             <button class="btn-primary" :disabled="saving" @click="save">
               {{ saving ? 'Saving...' : 'Save' }}
