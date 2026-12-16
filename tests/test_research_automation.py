@@ -306,7 +306,7 @@ class Schedule(unittest.TestCase):
 
     def test_defaults_on_saturday_morning(self):
         info = prefill_job.schedule_info()
-        self.assertEqual((info["enabled"], info["day_name"], info["time"]), (True, "Saturday", "08:00"))
+        self.assertEqual((info["enabled"], info["day_name"], info["time"]), (True, "Saturday", "09:00"))
 
     def test_first_boot_stamps_a_baseline(self):
         now = prefill_job._now()
@@ -325,9 +325,9 @@ class Schedule(unittest.TestCase):
         from alert_job import ET
         now = datetime(2026, 11, 25, 12, 0, tzinfo=ET)          # a Wednesday
         target = now + timedelta(seconds=prefill_job._next_run_delay(now))
-        self.assertEqual((target.weekday(), target.hour, target.minute), (5, 8, 0))
-        dbmod.set_setting("prefill_day", 2)
-        dbmod.set_setting("prefill_time", "11:00")              # passed today → next week
+        self.assertEqual((target.weekday(), target.hour, target.minute), (5, 9, 0))
+        dbmod.set_setting("prefill_local_day", 2)
+        dbmod.set_setting("prefill_local_time", "11:00")              # passed today → next week
         target = now + timedelta(seconds=prefill_job._next_run_delay(now))
         self.assertEqual((target.date().isoformat(), target.hour), ("2026-12-02", 11))
 

@@ -94,10 +94,30 @@ def put_sec_identity():
     return jsonify({"success": True, "data": email})
 
 
+LOT_CURRENCIES = ("USD", "BASE")
+
+
+def lot_currency():
+    """'USD' or 'BASE' (the portfolio's own currency): what the suggested
+    lot amount is shown in, on screen and in the alert push."""
+    v = (get_setting("lot_currency", "USD") or "USD").upper()
+    return v if v in LOT_CURRENCIES else "USD"
+
+
 @bp.route("/portfolio", methods=["GET"])
 def get_portfolio():
-    data = get_setting("portfolio", DEFAULT_SETTINGS["portfolio"])
+    data = dict(get_setting("portfolio", DEFAULT_SETTINGS["portfolio"]) or {})
+    data["lot_currency"] = lot_currency()
     return jsonify({"success": True, "data": data})
+
+
+@bp.route("/lot-currency", methods=["PUT"])
+def put_lot_currency():
+    v = ((request.get_json(force=True) or {}).get("lot_currency") or "").upper().strip()
+    if v not in LOT_CURRENCIES:
+        return jsonify({"success": False, "error": "lot_currency must be USD or BASE"}), 400
+    set_setting("lot_currency", v)
+    return jsonify({"success": True, "data": {"lot_currency": v}})
 
 
 @bp.route("/portfolio", methods=["PUT"])

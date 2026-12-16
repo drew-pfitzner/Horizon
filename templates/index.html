@@ -60,15 +60,15 @@
           <div class="popover gate-pop" v-if="gatePopOpen" role="dialog" aria-label="Market gate">
             <div class="gate-pop-head" :class="gateTone">{{ gateHeadline }}</div>
             <div class="gate-pop-sub">{{ gateSub }}</div>
-            <div v-if="gateSizeBase != null" class="gate-pop-amounts">
-              <span class="amt">{{ fmtCcy(gateSizeBase, gateBaseCcy) }} <small>{{ gateBaseCcy }}</small></span>
-              <span v-if="gateShowQuote && gateSizeQuote != null" class="amt">≈ {{ fmtCcy(gateSizeQuote, 'USD') }} <small>USD</small></span>
+            <div v-if="gateLot" class="gate-pop-amounts">
+              <span class="amt">{{ fmtCcy(gateLot.main[0], gateLot.main[1]) }} <small>{{ gateLot.main[1] }}</small></span>
+              <span v-if="gateLot.alt" class="amt">≈ {{ fmtCcy(gateLot.alt[0], gateLot.alt[1]) }} <small>{{ gateLot.alt[1] }}</small></span>
             </div>
             <div v-if="gateShowQuote && gateRate != null && gateSizeBase != null" class="gate-pop-meta">
               USD/{{ gateBaseCcy }} @ {{ gateRate.toFixed(4) }}
             </div>
-            <div v-if="gateMaxBase != null" class="gate-pop-meta">
-              Max {{ maxPositionPct }}% = {{ fmtCcy(gateMaxBase, gateBaseCcy) }}<span v-if="gateShowQuote && gateMaxQuote != null"> ≈ {{ fmtCcy(gateMaxQuote, 'USD') }} USD</span>
+            <div v-if="gateMaxLot" class="gate-pop-meta">
+              Max {{ maxPositionPct }}% = {{ fmtCcy(gateMaxLot.main[0], gateMaxLot.main[1]) }}<span v-if="gateMaxLot.alt"> ≈ {{ fmtCcy(gateMaxLot.alt[0], gateMaxLot.alt[1]) }} {{ gateMaxLot.alt[1] }}</span>
             </div>
             <div v-if="gateSizeBase == null && gate && gate.crash_risk === 'OK'" class="gate-pop-meta">
               Set a portfolio value in Settings to see dollar sizing.

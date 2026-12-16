@@ -59,6 +59,15 @@ export function fmtDate(s) {
 // Seconds and any timezone suffix are noise at that granularity.
 export function fmtDateTime(s) {
   if (!s) return "—";
+  // A stamp with an offset (…-05:00, …Z) is a real moment: show it on this
+  // device's clock, so an ET-stamped run doesn't read as local time.
+  if (/T.*(Z|[+-]\d\d:?\d\d)$/.test(s)) {
+    const d = new Date(s);
+    if (!isNaN(d)) {
+      const p = n => String(n).padStart(2, "0");
+      return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}`;
+    }
+  }
   const [day, rest] = s.split("T");
   if (!rest) return day;
   return `${day} ${rest.slice(0, 5)}`;
@@ -172,4 +181,24 @@ export function isoToday() {
   const m = `${d.getMonth() + 1}`.padStart(2, "0");
   const day = `${d.getDate()}`.padStart(2, "0");
   return `${d.getFullYear()}-${m}-${day}`;
+}
+
+// A portfolio-currency amount shown in the lot currency (Settings → Position
+// Sizing: "USD" for US stocks, or "BASE" = the portfolio's own currency).
+// Returns { main: [amount, ccy], alt: [amount, ccy] | null, rate } where `alt`
+// is the other currency and `rate` is main per 1 base. With no FX rate it
+// falls back to the base currency rather than showing a wrong number.
+export function lotAmount(baseAmount, portfolio, rates) {
+  if (baseAmount == null || isNaN(baseAmount)) return null;
+  const base = ((portfolio && portfolio.currency) || "AUD").toUpperCase();
+  const pref = ((portfolio && portfolio.lot_currency) || "USD").toUpperCase();
+  const want = pref === "BASE" ? base : "USD";
+  const toUsd = fxRate(rates, base, "USD");
+  if (want === base) {
+    return { main: [baseAmount, base], rate: null,
+             alt: base !== "USD" && toUsd != null ? [baseAmount * toUsd, "USD"] : null };
+  }
+  const r = fxRate(rates, base, want);
+  if (r == null) return { main: [baseAmount, base], alt: null, rate: null };
+  return { main: [baseAmount * r, want], alt: [baseAmount, base], rate: r };
 }

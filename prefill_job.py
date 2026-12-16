@@ -26,7 +26,7 @@ What `prefill_one` writes, per ticker:
 Runs on the sm_job pattern: worker thread, single-flight lock, ring-buffer
 log, `is_running()` for update_job's never-restart-over-a-job check. The
 scheduler is the fifth thread (app.py, behind the WERKZEUG_RUN_MAIN guard):
-weekly at `prefill_day` / `prefill_time` US/Eastern (default Saturday 08:00,
+weekly at `prefill_local_day` / `prefill_local_time`, device-local (default Saturday 09:00,
 after the week's last close), hourly wake, boot catch-up. On by default; the
 first boot stamps a baseline rather than firing at once.
 """
@@ -41,7 +41,10 @@ import labels
 PAUSE = 0.5                 # between tickers, to stay polite to SEC/Yahoo
 _MAX_LOG_LINES = 300
 DEFAULT_DAY = 5             # Saturday
-DEFAULT_TIME = "08:00"
+DEFAULT_TIME = "09:00"      # device-local: after Friday's US close all year in Sydney
+# Device-local keys. The old prefill_day/prefill_time were US/Eastern and are
+# ignored, the same move update_job made with auto_update_local_time.
+_DAY_KEY, _TIME_KEY = "prefill_local_day", "prefill_local_time"
 _WEEKDAYS = ["Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday"]
 
 PREFILL_FLAGS = labels.FUND_FIELDS + ("price_below_mos",)
@@ -223,7 +226,7 @@ def run(entries, reason="manual"):
                 _state["done"] = i + 1
                 _state["results"] = list(results)
         _set(status="done")
-        stamp = datetime.now().isoformat(timespec="seconds")
+        stamp = _now().isoformat(timespec="seconds")
         set_setting("prefill_last_run", {"at": stamp, "reason": reason,
                                          "ok": sum(1 for r in results if r["ok"]),
                                          "failed": sum(1 for r in results if not r["ok"])})
@@ -248,8 +251,13 @@ def start(entries, reason="manual"):
 # ─────────────────────────── weekly scheduler ───────────────────────────
 
 def _now():
-    from alert_job import ET
-    return datetime.now(ET)
+    from update_job import _zone
+    return datetime.now(_zone())
+
+
+def _zone_name():
+    from update_job import _zone, _zone_name as name
+    return name(_zone())
 
 
 def enabled():
@@ -258,14 +266,14 @@ def enabled():
 
 def _slot():
     try:
-        day = int(get_setting("prefill_day", DEFAULT_DAY)) % 7
+        day = int(get_setting(_DAY_KEY, DEFAULT_DAY)) % 7
     except (TypeError, ValueError):
         day = DEFAULT_DAY
-    hhmm = get_setting("prefill_time", DEFAULT_TIME) or DEFAULT_TIME
+    hhmm = get_setting(_TIME_KEY, DEFAULT_TIME) or DEFAULT_TIME
     try:
         hh, mm = (int(x) for x in hhmm.split(":"))
     except (ValueError, AttributeError):
-        hh, mm = 8, 0
+        hh, mm = 9, 0
     return day, hh, mm
 
 
@@ -331,7 +339,7 @@ def schedule_info():
     return {
         "enabled": enabled(),
         "day": day, "day_name": _WEEKDAYS[day],
-        "time": f"{hh:02d}:{mm:02d}", "timezone": "US/Eastern",
+        "time": f"{hh:02d}:{mm:02d}", "timezone": _zone_name(),
         "next_run": (now + timedelta(seconds=_next_run_delay(now))).isoformat(timespec="seconds"),
         "last_auto_run": get_setting("prefill_last_auto_run", None),
         "last_run": get_setting("prefill_last_run", None),

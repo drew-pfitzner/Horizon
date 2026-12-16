@@ -157,20 +157,36 @@ _WEEKDAYS = ["Monday", "Tuesday", "Wednesday", "Thursday",
              "Friday", "Saturday", "Sunday"]
 
 
+# Device-local keys. The old sm_update_day/sm_update_time were US/Eastern and
+# are ignored. Saturday 07:00 local runs ahead of the weekly research Prefill
+# (Saturday 09:00), which reads the smart money holdings.
+_DAY_KEY, _TIME_KEY = "sm_local_day", "sm_local_time"
+DEFAULT_DAY, DEFAULT_TIME = 5, "07:00"
+
+
+def _zone():
+    from update_job import _zone as z
+    return z()
+
+
 def _local_now():
-    from alert_job import ET
-    return datetime.now(ET)
+    return datetime.now(_zone())
+
+
+def _zone_name():
+    from update_job import _zone_name as name
+    return name(_zone())
 
 
 def _next_run_delay(now):
-    """Seconds until the next configured weekly slot (ET)."""
+    """Seconds until the next configured weekly slot (device-local)."""
     from db import get_setting as _get
     try:
-        day = int(_get("sm_update_day", 6))          # 0=Mon … 6=Sun
+        day = int(_get(_DAY_KEY, DEFAULT_DAY))      # 0=Mon … 6=Sun
     except (TypeError, ValueError):
-        day = 6
+        day = DEFAULT_DAY
     day = day % 7
-    hhmm = _get("sm_update_time", "07:00") or "07:00"
+    hhmm = _get(_TIME_KEY, DEFAULT_TIME) or DEFAULT_TIME
     try:
         hh, mm = (int(x) for x in hhmm.split(":"))
     except (ValueError, AttributeError):
@@ -242,15 +258,15 @@ def schedule_info():
     now = _local_now()
     delay = _next_run_delay(now)
     try:
-        day = int(_get("sm_update_day", 6)) % 7
+        day = int(_get(_DAY_KEY, DEFAULT_DAY)) % 7
     except (TypeError, ValueError):
-        day = 6
+        day = DEFAULT_DAY
     return {
         "enabled": bool(_get("sm_auto_enabled", False)),
         "day": day,
         "day_name": _WEEKDAYS[day],
-        "time": _get("sm_update_time", "07:00"),
-        "timezone": "US/Eastern",
+        "time": _get(_TIME_KEY, DEFAULT_TIME),
+        "timezone": _zone_name(),
         "next_run": (now + timedelta(seconds=delay)).isoformat(timespec="seconds"),
         "last_auto_run": _get("sm_last_auto_run", None),
         # Last run that actually completed, whoever started it.

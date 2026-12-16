@@ -210,14 +210,15 @@ docker compose down             # Stop
 - **Data paths:** All DB/config paths accept env vars (`HORIZON_DB_PATH`, `SMART_MONEY_DB_PATH`, `SMART_MONEY_DIR`) for flexibility between dev/Docker
 - **Docker context:** Build context is `Horizon/` itself; single `requirements.txt` installs both Horizon and smart_money deps
 - **Flask debug:** Set `FLASK_DEBUG=0` in Docker so auto-reloader doesn't kill background threads; defaults to `1` (true) locally
-- **Schedulers:** five daemon threads, all started in `app.py` behind the `WERKZEUG_RUN_MAIN` guard so the dev reloader doesn't double them — `alert_job` (daily signal check + before-close follow-up, on the NYSE calendar), `sm_job` (weekly 13F update), `market_data_job` (daily market-check fill), `prefill_job` (weekly research Prefill), `update_job` (nightly app update). Each wakes at most hourly so a settings change lands without waiting out the full interval, and each catches up on boot if the box was off through its slot
+- **Schedulers:** five daemon threads, all started in `app.py` behind the `WERKZEUG_RUN_MAIN` guard so the dev reloader doesn't double them — `alert_job` (daily signal check + before-close follow-up, on the NYSE calendar), `sm_job` (weekly 13F update), `market_data_job` (daily market-check fill), `prefill_job` (weekly research Prefill), `update_job` (nightly app update). Each wakes at most hourly so a settings change lands without waiting out the full interval, and each catches up on boot if the box was off through its slot. Only the alert slots are NYSE-relative; the other four run on the **device's clock** (`update_job._zone()`: `HORIZON_TZ`, Sydney in compose), and Settings labels each time with that zone. `fmtDateTime` shows any offset-bearing stamp on the viewer's clock.
+- **Alert boot catch-up is for missed slots only** (`alert_job.missed_slot`): `run_checks` stamps `alert_last_run_at`; on boot a check runs only if the latest check slot (`alert_schedule.prev_slot`, follow-ups excluded) passed after that stamp. Before Dec 2026 every restart (2am auto-update, Windows reboot) ran a full check: pushes at odd hours, and the real slot then had nothing new to say. No stamp → baseline, no run.
 - **Alerts watch lists are derived** (`watch_sync.sync()`, run on every list read, check and "Signal now"): open trades → Held (kind from strategy), latest *confirmed* research per ticker labelled Candidate → Buy (rows with `confirmed = 0` are ignored here and in `research_state()`), skipping research older than `alert_research_max_months` (default 6, 0 = no limit; set on the Alerts tab). Nothing is added/removed by hand. Dropped tickers are soft-deleted; one that returns after more than 7 days has its watermark cleared so it re-arms instead of pushing an old catch-up signal.
 - **Alerts dedupe:** each watch carries a `last_checked_bar` watermark; a ticker with a NULL watermark is *armed* at the current bar and fires nothing (no stale back-fill). Removing a watch is therefore a **soft delete** (`active = 0`) — a hard delete dropped the watermark, so remove/re-add re-armed the ticker and swallowed the signal in progress. Re-adding revives the same row.
 - **Alerts catch-up window** (`alert_catchup_days`, default 2, set on the Alerts settings card): for boxes that aren't on 24/7. The boot run already evaluates every bar past the watermark, but unbounded that means a machine off for a month pushes a month-old edge. A signal more than N **US business days** older than the latest completed bar is logged as `stale` and skipped, and the watermark still advances so it never resurfaces. Weekends don't age a signal — a Friday close is one business day old on Monday, which is the case this exists for; market holidays do count (erring toward "too old" beats pushing something you can't act on). `0` = only the most recent completed bar. A catch-up push that isn't from the latest bar carries `· from Fri 11 Sep close` in the body so it can't be read as today's.
 - **Alert timing (spec §5, `alert_schedule.py`)**: Settings → Alert Notifications → **When** = Before close / After close / Auto (`alert_when`), **Offset** minutes from the close (`alert_offset_min`, default 15, 1–120), **Usually up by** (`alert_up_by`, device-local, default 07:00, Auto only). Every slot is the NYSE close in America/New_York ± offset, from `market_calendar.py`, so DST on both sides is zoneinfo's job. Auto picks *before* when close − offset on the device clock (`HORIZON_TZ`/`TZ`, else `/etc/localtime`'s IANA name — a bare `astimezone()` offset froze DST) is at or after up-by; in Sydney that's before the close Nov–Mar (close 08:00) and after it in winter (06:00). Until `alert_when` is saved, the legacy `alert_check_time` seeds it (< 16:00 → before). `GET /api/alerts/timing-preview` gives the next slot for unsaved values; Settings shows "Mon 30 Nov, 7:45 am Sydney (before close)" (`fmtNextAlert`).
 - **NYSE calendar (`market_calendar.py`)**: a per-year table of holidays and 13:00 early closes (2025–2028). **Extend it each year**; a missing year falls back to weekdays-only and the job log says so. No runs on holidays; an early-close day's slots and `_completed_bars` use 13:00. The catch-up window still counts holidays as business days (unchanged).
 - **Before close** (`provisional` slot): `run_checks(provisional=True)` also evaluates today's still-open bar at its live price (`_check_open_bar`); those items are tagged `(provisional)` and logged with `alert_log.provisional = 1`. The watermark stays at the last *completed* bar. A **follow-up** slot at close + offset runs `run_followup()`: it settles each unsettled provisional row (`alert_log.followup` = `held` / `faded` / `expired`) and sends one short "did not hold" message only if something faded, moving no watermark and sending no new signal. If the box missed the follow-up, the next normal run includes the "did not hold" line instead (said once). On the next slot a held signal is found by `_already_sent` and not resent; one that formed only at the close goes out as a catch-up tagged `from <day> close`. Boot catch-up and "Check now" never run provisionally. Caveat: the volume filter compares a partial day's volume with the 10-bar MA, so it under-reads intraday.
-- **One push per run** (`notify.push_summary`): every action is one line of a single ntfy message, e.g. `BUY MNST A$163 · ADD NFLX lot 3 (A$163, 0.5% room) · SELL DECK 2 lots +6.1%`. `alert_job._summary_context` supplies A$/lot (latest market check × stored portfolio), each open position's % of portfolio (cost × `fx_rates`) and weighted entry; anything unknown is just left out. Title `Horizon: N actions` (+ `(before close)`), priority 4 if a SELL/EXIT is in it. Each action is still its own `alert_log` row with the push's outcome, so dedupe and the bell are unchanged; a failed push holds the watermark of every ticker with a closed-bar action in it. Quiet run: nothing, unless `alert_all_quiet` is on (scheduled slots only, never boot/Check now). **Tap** opens `<ntfy_click_url>/#/alerts` via ntfy's `Click` header (set the Tailscale address in Settings).
+- **One push per run** (`notify.push_summary`): every action is one line of a single ntfy message, e.g. `BUY MNST US$105 · ADD NFLX lot 3 (US$105, 0.5% room) · SELL DECK 2 lots +6.1%`. `alert_job._summary_context` supplies the lot (latest market check × stored portfolio, converted to `lot_currency`: `USD` by default or `BASE` = the portfolio's currency, Settings → Position Sizing; no FX rate → base currency). The same setting drives the gate pill, Home banner and Market Check via `utils.lotAmount`, each open position's % of portfolio (cost × `fx_rates`) and weighted entry; anything unknown is just left out. Title `Horizon: N actions` (+ `(before close)`), priority 4 if a SELL/EXIT is in it. Each action is still its own `alert_log` row with the push's outcome, so dedupe and the bell are unchanged; a failed push holds the watermark of every ticker with a closed-bar action in it. Quiet run: nothing, unless `alert_all_quiet` is on (scheduled slots only, never boot/Check now). **Tap** opens `<ntfy_click_url>/#/alerts` via ntfy's `Click` header (set the Tailscale address in Settings).
 - **Alerts never double-send:** beyond the watermark, every push is checked against `alert_log` for an existing `ok = 1` row on the same (ticker, `bar_date`, `signal_dir`). The watermark normally makes a repeat impossible, but it can be lost — watch_sync clears it when a dropped ticker returns after a week, a restored backup can be behind — and `alert_log` is the record of what the phone actually received, so it gets the last word.
 - **Signal engine (spec §3/§4, step 5; `signals.py`; mirrored in the Pine scripts, step 7)**: one rule for every stock,
   no Trade/Invest split (`kind` is accepted and ignored). **BUY** edge = *armed*
@@ -586,13 +587,17 @@ Constraints learned the hard way:
 and hand-entered rows are identical. It refuses to save a partial set (any indicator
 that failed → nothing written, the reason is in the job log), and `notes_if_new`
 means an automated fill never overwrites a note you typed. Off by default; enable
-with a time in Settings → Market Check Auto-Fill. Rows are dated by the **US market
-date** at run time, matching the session the numbers describe.
+with a time in Settings → Market Check Auto-Fill. The slot is **device-local**
+(`mc_auto_local_time`, default 05:30, so the gate is ready before the trading
+morning; the old ET `mc_auto_time` is ignored) and rows are dated by the **local
+date**, the same date a hand fetch on the Market Check tab uses.
 
 ## Smart Money weekly auto-update (`sm_job.start_scheduler`)
 
-Runs the same `cli.py update` the button runs, once a week (default Sunday 07:00 ET),
-configurable in Settings → Smart Money Auto-Update. Weekly is the right cadence: 13Fs
+Runs the same `cli.py update` the button runs, once a week (default Saturday 07:00
+**device-local**, `sm_local_day`/`sm_local_time`; the old ET `sm_update_day`/`_time`
+are ignored), ahead of the 09:00 Prefill that reads the holdings. Configurable in
+Settings → Smart Money Auto-Update. Weekly is the right cadence: 13Fs
 land in bursts around the 45-day post-quarter deadline, so most runs are no-ops and
 nothing is ever more than a week stale.
 
@@ -619,7 +624,8 @@ refuse edited tracked files (untracked ones are ignored), `pull --ff-only`, `pip
 changed (so a new dependency doesn't restart into an ImportError), then restart.
 
 - **On by default**, daily at `auto_update_local_time` (default 02:00) in the
-  **device's** timezone, not US/Eastern like the other jobs: `HORIZON_TZ` or
+  **device's** timezone, like the Market Check fill, 13F update and Prefill (only
+  the alert slots follow the NYSE close): `HORIZON_TZ` or
   `TZ` (compose sets `HORIZON_TZ=Australia/Sydney`, since the container clock is
   UTC), else the system zone, with a Sydney fallback in Docker. The old `auto_update_time` key
   was ET and is ignored. Settings → App Updates.
@@ -690,8 +696,8 @@ Confirm) sets `confirmed = 1` too.
 
 **Weekly Prefill** (`prefill_job`, the fifth scheduler). Targets = open holdings +
 confirmed latest Candidates (`weekly_targets()`); Written-off stocks only come back
-via an import or a hand Prefill. Sat 08:00 US/Eastern by default
-(`prefill_day`/`prefill_time`), **on by default** (`prefill_auto_enabled`); the first
+via an import or a hand Prefill. Sat 09:00 **device-local** by default
+(`prefill_local_day`/`prefill_local_time`; the old ET keys are ignored), **on by default** (`prefill_auto_enabled`); the first
 boot stamps `prefill_last_auto_run` as a baseline instead of firing. Hourly wake, boot
 catch-up of a missed slot, 0.5s between tickers, single-flight lock,
 `prefill_last_run = {at, reason, ok, failed}`. Settings → Weekly Research Prefill

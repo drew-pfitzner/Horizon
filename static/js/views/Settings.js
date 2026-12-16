@@ -33,6 +33,7 @@ export const Settings = {
       sysMessage: null,
       sysMessageClass: "",
       maxPositionPct: 5,
+      lotCurrency: "USD",
       commission: { per_share: 0.0035, minimum: 0.35, max_pct: 1.0, fees_per_share: 0.0002 },
       savingCommission: false,
       commissionMessage: null,
@@ -59,16 +60,16 @@ export const Settings = {
       testingNtfy: false,
       ntfyMessage: null,
       ntfyMessageClass: "",
-      smSchedule: { enabled: false, day: 6, time: "07:00", day_name: "Sunday", next_run: null, last_auto_run: null },
+      smSchedule: { enabled: false, day: 5, time: "07:00", day_name: "Saturday", timezone: "", next_run: null, last_auto_run: null },
       savingSmSchedule: false,
       smScheduleMessage: null,
-      pfSchedule: { enabled: true, day: 5, time: "08:00", next_run: null, last_run: null, running: false },
+      pfSchedule: { enabled: true, day: 5, time: "09:00", next_run: null, last_run: null, running: false },
       pfMessage: null,
       pfMessageClass: "",
       savingPf: false,
       smScheduleMessageClass: "",
       weekdays: ["Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday"],
-      mcAuto: { enabled: false, time: "16:40", last_run: null },
+      mcAuto: { enabled: false, time: "05:30", timezone: "", next_run: null, last_run: null },
       savingMcAuto: false,
       mcAutoMessage: null,
       mcAutoMessageClass: "",
@@ -341,6 +342,8 @@ export const Settings = {
     async loadMaxAndFx() {
       try {
         this.maxPositionPct = Number(await get("/api/settings/max-position-pct")) || 5;
+        const port = await get("/api/settings/portfolio");
+        this.lotCurrency = (port && port.lot_currency) || "USD";
         this.fxRates = await get("/api/settings/fx-rates") || {};
         const c = await get("/api/settings/commission");
         if (c) this.commission = c;
@@ -369,6 +372,8 @@ export const Settings = {
       try {
         const v = await put("/api/settings/max-position-pct", { value: Number(this.maxPositionPct) });
         this.maxPositionPct = Number(v);
+        const lc = await put("/api/settings/lot-currency", { lot_currency: this.lotCurrency });
+        this.lotCurrency = lc.lot_currency;
         this.maxMessage = "Saved";
         this.maxMessageClass = "text-green";
       } catch (e) {
@@ -748,7 +753,7 @@ export const Settings = {
             </select>
           </div>
           <div class="field">
-            <label>Time (US/Eastern)</label>
+            <label>Time ({{ smSchedule.timezone || "this device" }})</label>
             <input type="text" v-model="smSchedule.time" placeholder="07:00" style="max-width: 8rem;">
           </div>
         </div>
@@ -783,8 +788,8 @@ export const Settings = {
             </select>
           </div>
           <div class="field">
-            <label>Time (US/Eastern)</label>
-            <input type="text" v-model="pfSchedule.time" placeholder="08:00" style="max-width: 8rem;">
+            <label>Time ({{ pfSchedule.timezone || "this device" }})</label>
+            <input type="text" v-model="pfSchedule.time" placeholder="09:00" style="max-width: 8rem;">
           </div>
         </div>
         <label class="check-inline">
@@ -805,21 +810,23 @@ export const Settings = {
       <div class="card">
         <h3>Market Check Auto-Fill</h3>
         <p class="text-muted">
-          Fetches all six indicators after the US close and saves the day's market check, so the
-          gate is already computed when you open the app. Sources: FRED (St. Louis Fed), Yahoo (VIX),
+          Fetches all six indicators at this time each morning and saves the day's market check
+          (under today's local date), so the gate is already computed when you open the app. Sources: FRED (St. Louis Fed), Yahoo (VIX),
           CNN (Fear &amp; Greed), and RSI / Stochastic / S5FI computed from S&amp;P 500 price data —
           nothing is read off TradingView. You can still fetch on demand from the Market Check tab.
         </p>
         <div class="settings-fields">
           <div class="field">
-            <label>Time (US/Eastern)</label>
-            <input type="text" v-model="mcAuto.time" placeholder="16:40" style="max-width: 8rem;">
+            <label>Time ({{ mcAuto.timezone || "this device" }})</label>
+            <input type="text" v-model="mcAuto.time" placeholder="05:30" style="max-width: 8rem;">
           </div>
         </div>
         <label class="check-inline">
           <input type="checkbox" v-model="mcAuto.enabled"> Daily auto-fill enabled
         </label>
-        <p class="text-muted" v-if="mcAuto.last_run">Last ran {{ fmtDateTime(mcAuto.last_run) }}</p>
+        <p class="text-muted" v-if="mcAuto.enabled || mcAuto.last_run">
+          <template v-if="mcAuto.enabled && mcAuto.next_run">Next run {{ fmtDateTime(mcAuto.next_run) }}</template><template v-if="mcAuto.enabled && mcAuto.next_run && mcAuto.last_run"> · </template><template v-if="mcAuto.last_run">last ran {{ fmtDateTime(mcAuto.last_run) }}</template>
+        </p>
         <div class="toolbar">
           <button class="btn-primary" :disabled="savingMcAuto" @click="saveMcAuto">
             {{ savingMcAuto ? "Saving…" : "Save" }}
@@ -923,10 +930,17 @@ export const Settings = {
         <h3>Position Sizing</h3>
         <p class="text-muted">
           Maximum allowed position size as a percent of your portfolio. Trades above this threshold are flagged in amber on the Trades tab.
+          The suggested lot (per-trade amount) is shown in the currency you pick: on Home, Market Check,
+          the gate pill and the alert push.
         </p>
-        <div class="toolbar">
+        <div class="toolbar" style="flex-wrap: wrap;">
           <label style="margin: 0;">Max Position %</label>
           <input type="number" step="0.1" min="0.1" max="100" v-model.number="maxPositionPct" style="width: 100px;">
+          <label style="margin: 0;">Show lot in</label>
+          <select v-model="lotCurrency" style="width: auto;">
+            <option value="USD">USD (US stocks)</option>
+            <option value="BASE">Portfolio currency</option>
+          </select>
           <button class="btn-primary" :disabled="savingMax" @click="saveMax">
             {{ savingMax ? "Saving..." : "Save" }}
           </button>

@@ -1,4 +1,4 @@
-import { get, fmtDate, fmtDaysSince, fmtDateTime, fmtCcy, fxRate } from "../utils.js";
+import { get, fmtDate, fmtDaysSince, fmtDateTime, fmtCcy, fxRate, lotAmount } from "../utils.js";
 import { gateTone, gateIcon, riskTone, actionTone, lotsFor, ringGeometry, bandNote, fmtLocalWhen } from "../ui.js";
 
 // The technicals cards are reference material, not a daily read — the alerts job
@@ -174,7 +174,8 @@ export const Home = {
     this.alertSettings = alertSettings;
     this.smSchedule = sm;
     if (portfolio) {
-      this.portfolio = { value: Number(portfolio.value) || 0, currency: portfolio.currency || "AUD" };
+      this.portfolio = { value: Number(portfolio.value) || 0, currency: portfolio.currency || "AUD",
+                         lot_currency: portfolio.lot_currency || "USD" };
     }
     this.maxPositionPct = Number(maxPct) || 5;
     this.fxRates = fx || {};
@@ -195,6 +196,11 @@ export const Home = {
       return `${v > 0 ? "+" : v < 0 ? "−" : ""}${Math.abs(v).toFixed(digits)}%`;
     },
     money(n) { return fmtCcy(n, this.baseCcy); },
+    // A lot or cap in the lot currency (Settings → Position Sizing), US$ by default.
+    lotMoney(n) {
+      const l = lotAmount(n, this.portfolio, this.fxRates);
+      return l ? fmtCcy(l.main[0], l.main[1]) : "—";
+    },
     actionTone,
     alertSub(r) {
       const where = r.bucket === "HELD" ? "held" : "watchlist";
@@ -218,8 +224,8 @@ export const Home = {
           <p class="muted" v-if="!gate">Run today's Market Check to set the gate.</p>
           <p class="muted" v-else-if="lotPct != null">
             Risk <strong :class="'text-' + (riskTone === 'amber' ? 'orange' : riskTone)">{{ riskLevel }}</strong>
-            · lot {{ lotPct }}%<template v-if="portfolio.value"> of {{ money(portfolio.value) }} = <strong style="color: var(--text)">{{ money(lotBase) }}</strong></template>
-            · cap {{ maxPositionPct }}% per stock<template v-if="capBase != null"> ({{ money(capBase) }})</template>
+            · lot {{ lotPct }}%<template v-if="portfolio.value"> of {{ money(portfolio.value) }} = <strong style="color: var(--text)">{{ lotMoney(lotBase) }}</strong></template>
+            · cap {{ maxPositionPct }}% per stock<template v-if="capBase != null"> ({{ lotMoney(capBase) }})</template>
           </p>
           <p class="muted" v-else-if="gate.crash_risk === 'CAUTION'">Crash signals are mixed — proceed with care.</p>
           <p class="muted" v-else-if="gate.crash_risk === 'NO_TRADE'">Crash conditions — sit on your hands today.</p>

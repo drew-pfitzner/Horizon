@@ -45,8 +45,9 @@ def auto_fill():
 def get_auto():
     return jsonify({"success": True, "data": {
         "enabled": bool(get_setting("mc_auto_enabled", False)),
-        "time": get_setting("mc_auto_time", "16:40"),
-        "timezone": "US/Eastern",
+        "time": get_setting(market_data_job.TIME_KEY, market_data_job.DEFAULT_TIME),
+        "timezone": market_data_job.zone_name(),
+        "next_run": market_data_job.next_run_at().isoformat(timespec="seconds"),
         "last_run": get_setting("mc_auto_last_run", None),
     }})
 
@@ -60,7 +61,7 @@ def put_auto():
         t = (p.get("time") or "").strip()
         if not _valid_hhmm(t):
             return jsonify({"success": False, "error": "time must be HH:MM"}), 400
-        set_setting("mc_auto_time", t)
+        set_setting(market_data_job.TIME_KEY, t)
     return get_auto()
 
 

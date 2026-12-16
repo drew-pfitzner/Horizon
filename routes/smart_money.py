@@ -44,7 +44,7 @@ def put_schedule():
             return jsonify({"success": False, "error": "day must be 0 (Mon) - 6 (Sun)"}), 400
         if not 0 <= day <= 6:
             return jsonify({"success": False, "error": "day must be 0 (Mon) - 6 (Sun)"}), 400
-        set_setting("sm_update_day", day)
+        set_setting(sm_job._DAY_KEY, day)
     if "time" in p:
         t = (p.get("time") or "").strip()
         try:
@@ -52,7 +52,7 @@ def put_schedule():
             assert 0 <= hh <= 23 and 0 <= mm <= 59
         except (ValueError, AttributeError, AssertionError):
             return jsonify({"success": False, "error": "time must be HH:MM"}), 400
-        set_setting("sm_update_time", t)
+        set_setting(sm_job._TIME_KEY, f"{hh:02d}:{mm:02d}")
     return jsonify({"success": True, "data": sm_job.schedule_info()})
 
 

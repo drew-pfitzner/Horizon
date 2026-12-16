@@ -9,8 +9,9 @@ buffer + single-flight lock):
   * auto_fill() — fetches all six indicators and upserts the day's market_check
     row, so the gate is already computed when you open the app.
 
-The scheduler wakes once a day at `mc_auto_time` (US/Eastern, after the close)
-and, on boot, catches up if the box was off when that time passed.
+The scheduler wakes once a day at `mc_auto_local_time` on the device's own
+clock (default 05:30, so the day's gate is ready before you are) and, on boot,
+catches up if the box was off when that time passed.
 """
 import threading
 from collections import deque
@@ -19,7 +20,6 @@ from datetime import datetime, date, timedelta
 from db import get_setting, set_setting
 import market_data
 
-ET = None  # bound lazily from alert_job so the ZoneInfo import stays in one place
 _MAX_LOG_LINES = 200
 
 _s5fi_lock = threading.Lock()
@@ -37,12 +37,22 @@ _timer_thread = None
 _stop = threading.Event()
 
 
-def _et():
-    global ET
-    if ET is None:
-        from alert_job import ET as _ET
-        ET = _ET
-    return ET
+TIME_KEY = "mc_auto_local_time"   # device-local; the old ET "mc_auto_time" is ignored
+DEFAULT_TIME = "05:30"
+
+
+def _zone():
+    from update_job import _zone as z
+    return z()
+
+
+def _local_now():
+    return datetime.now(_zone())
+
+
+def zone_name():
+    from update_job import _zone_name
+    return _zone_name(_zone())
 
 
 # ─────────────────────────── state helpers ───────────────────────────
@@ -135,7 +145,7 @@ def auto_fill(force_s5fi=True, save=True, day=None):
             from routes.market_check import upsert_values
             upsert_values(day, form, notes_if_new="Auto-filled from live data")
             saved = True
-            set_setting("mc_auto_last_run", datetime.now(_et()).isoformat(timespec="seconds"))
+            set_setting("mc_auto_last_run", _local_now().isoformat(timespec="seconds"))
         elif missing:
             _append(f"not saved — no value for: {', '.join(missing)}")
         return {"snapshot": snap, "saved": saved, "date": day, "missing": missing}
@@ -144,43 +154,59 @@ def auto_fill(force_s5fi=True, save=True, day=None):
 
 
 def _session_date():
-    """The date to file the check under: the US market date at run time.
+    """The date to file the check under: today on the device's own clock.
 
-    The scheduler fires after the 4pm ET close, so this is the session the
-    numbers describe. A manual run earlier in the day files under the same US
-    date carrying the previous close — exactly what reading the chart that
-    morning would have given you. Callers with a user in front of them (the
-    Market Check tab) pass the browser's own date instead.
+    The check is for *your* trading day: the 05:30 fill is the gate you trade
+    on that morning, and the Market Check tab files a hand fetch under the
+    browser's date, so both land on the same row.
     """
-    return datetime.now(_et()).date().isoformat()
+    return _local_now().date().isoformat()
 
 
 # ─────────────────────────── scheduler ───────────────────────────
 
-def _next_run_delay(now_et):
-    """Seconds until the next occurrence of mc_auto_time (ET)."""
-    hhmm = get_setting("mc_auto_time", "16:40") or "16:40"
+def slot_time():
+    hhmm = get_setting(TIME_KEY, DEFAULT_TIME) or DEFAULT_TIME
     try:
         hh, mm = (int(x) for x in hhmm.split(":"))
+        return hh, mm
     except (ValueError, AttributeError):
-        hh, mm = 16, 40
-    target = now_et.replace(hour=hh, minute=mm, second=0, microsecond=0)
-    if target <= now_et:
+        return 5, 30
+
+
+def _next_run_delay(now):
+    """Seconds until the next mc_auto_local_time on the device's clock."""
+    hh, mm = slot_time()
+    target = now.replace(hour=hh, minute=mm, second=0, microsecond=0)
+    if target <= now:
         target += timedelta(days=1)
-    return max(1.0, (target - now_et).total_seconds())
+    return max(1.0, (target - now).total_seconds())
 
 
-def _ran_today(now_et):
+def next_run_at(now=None):
+    now = now or _local_now()
+    return now + timedelta(seconds=_next_run_delay(now))
+
+
+def _ran_today(now):
+    """True if a fill was saved on today's local date. The stamp may be an
+    older ET one, so it's compared as a moment, not as text."""
     last = get_setting("mc_auto_last_run", "") or ""
-    return last[:10] == now_et.date().isoformat()
+    try:
+        at = datetime.fromisoformat(last)
+    except (TypeError, ValueError):
+        return False
+    if at.tzinfo is None:
+        at = at.replace(tzinfo=now.tzinfo)
+    return at.astimezone(now.tzinfo).date() == now.date()
 
 
 def _loop():
     # Boot catch-up: if today's run time has already passed and the box was off
     # for it, fill now rather than waiting until tomorrow.
-    now_et = datetime.now(_et())
-    if get_setting("mc_auto_enabled", False) and not _ran_today(now_et) \
-            and _next_run_delay(now_et) > 12 * 3600:
+    now = _local_now()
+    if get_setting("mc_auto_enabled", False) and not _ran_today(now) \
+            and _next_run_delay(now) > 12 * 3600:
         _append("Boot catch-up fill")
         try:
             auto_fill()
@@ -188,7 +214,7 @@ def _loop():
             _append(f"catch-up failed: {e}")
 
     while not _stop.is_set():
-        delay = _next_run_delay(datetime.now(_et()))
+        delay = _next_run_delay(_local_now())
         # Wake hourly so a settings change lands without a full day's wait.
         if _stop.wait(min(delay, 3600)):
             break

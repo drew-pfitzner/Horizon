@@ -41,16 +41,21 @@ DEFAULT_SETTINGS = {
     # Signal thresholds — mirror the TradingView "Horizon Signal" inputs so alerts
     # match the chart.
     "alert_signal": dict(SIGNAL_DEFAULTS),
-    # Smart money: weekly 13F refresh. day is 0=Mon … 6=Sun, time is US/Eastern.
+    # Smart money: weekly 13F refresh. day is 0=Mon … 6=Sun, time is device-local
+    # (the old ET keys sm_update_day/sm_update_time are no longer read).
     "sm_auto_enabled": False,
-    "sm_update_day": 6,
-    "sm_update_time": "07:00",
+    "sm_local_day": 5,
+    "sm_local_time": "07:00",
     "sm_last_auto_run": None,
     # Last completed run of either kind (button or scheduler) — freshness, not scheduling.
     "sm_last_run": None,
-    # Market Check: daily auto-fill from live sources (US/Eastern, after the close).
+    # Market Check: daily auto-fill from live sources, device-local time (the old
+    # ET key mc_auto_time is no longer read).
     "mc_auto_enabled": False,
-    "mc_auto_time": "16:40",
+    "mc_auto_local_time": "05:30",
+    # Currency the suggested lot ($ per trade) is shown in: "USD" for US
+    # stocks, or "BASE" for the portfolio's own currency.
+    "lot_currency": "USD",
     "mc_auto_last_run": None,
     # Caches for the live indicator feed (see market_data.py).
     "s5fi_cache": {},

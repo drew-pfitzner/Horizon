@@ -93,5 +93,17 @@ def next_slot(now_et, cfg, tz, include_followup=True):
     return None
 
 
+def prev_slot(now_et, cfg, tz, lookback_days=10):
+    """The last check slot (not a follow-up) at or before `now_et`:
+    (aware ET datetime, kind), or None. What a boot catch-up compares against."""
+    start = now_et.astimezone(ET).date() - timedelta(days=lookback_days)
+    best = None
+    for day in cal.trading_days_from(start, limit=lookback_days + 2):
+        for at, kind in slots_for_day(day, cfg, tz):
+            if kind != "followup" and at <= now_et:
+                best = (at, kind)
+    return best
+
+
 def mode_of(kind):
     return "before" if kind == "provisional" else "after"

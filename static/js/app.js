@@ -7,7 +7,7 @@ import { Trades } from "./views/Trades.js";
 import { SmartMoney } from "./views/SmartMoney.js";
 import { Settings } from "./views/Settings.js";
 import { Backtest } from "./views/Backtest.js";
-import { get, isoToday, fmtCcy, fxRate, fmtDaysSince } from "./utils.js";
+import { get, isoToday, fmtCcy, fxRate, fmtDaysSince, lotAmount } from "./utils.js";
 import { ICONS, NAV, TAB_COUNT, navActive, navTitle, gateTone, gateIcon, gatePill, actionTone } from "./ui.js";
 
 const BELL_ROWS = 5;
@@ -40,7 +40,7 @@ const app = createApp({
     return { gate: undefined, gatePopOpen: false, moreOpen: false,
              bellOpen: false, alerts: [], bellSeen: readSeen(),
              searchQ: "",
-             portfolio: { value: 0, currency: "AUD" }, maxPositionPct: 5, fxRates: {} };
+             portfolio: { value: 0, currency: "AUD", lot_currency: "USD" }, maxPositionPct: 5, fxRates: {} };
   },
   computed: {
     path() { return this.$route.path; },
@@ -54,7 +54,8 @@ const app = createApp({
     gateTone() { return gateTone(this.gate); },
     gateIcon() { return gateIcon(this.gate); },
     gatePillParts() {
-      const lot = this.gateSizeBase != null ? fmtCcy(this.gateSizeBase, this.gateBaseCcy) : null;
+      const l = this.gateLot;
+      const lot = l ? fmtCcy(l.main[0], l.main[1]) : null;
       return gatePill(this.gate, lot);
     },
     gatePill() { return this.gatePillParts.long; },
@@ -77,6 +78,8 @@ const app = createApp({
       return "";
     },
     gateBaseCcy() { return (this.portfolio.currency || "AUD").toUpperCase(); },
+    gateLot() { return lotAmount(this.gateSizeBase, this.portfolio, this.fxRates); },
+    gateMaxLot() { return lotAmount(this.gateMaxBase, this.portfolio, this.fxRates); },
     gateShowQuote() { return this.gateBaseCcy !== "USD"; },
     gateRate() { return fxRate(this.fxRates, this.gateBaseCcy, "USD"); },
     gatePct() {
@@ -155,7 +158,8 @@ const app = createApp({
           get("/api/settings/max-position-pct"),
           get("/api/settings/fx-rates"),
         ]);
-        this.portfolio = { value: Number(portfolio.value) || 0, currency: portfolio.currency || "AUD" };
+        this.portfolio = { value: Number(portfolio.value) || 0, currency: portfolio.currency || "AUD",
+                           lot_currency: portfolio.lot_currency || "USD" };
         this.maxPositionPct = Number(maxPct) || 5;
         this.fxRates = fx || {};
       } catch (e) { console.error("loadPortfolioFx", e); }

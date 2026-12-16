@@ -1,4 +1,4 @@
-import { get, post, del, isoToday, fmtDate, fmtCcy, fxRate, sortRows, toggleSortState } from "../utils.js";
+import { get, post, del, isoToday, fmtDate, fmtCcy, fxRate, sortRows, toggleSortState, lotAmount } from "../utils.js";
 
 const QUOTE_CCY = "USD"; // secondary display currency
 
@@ -44,6 +44,8 @@ export const MarketCheck = {
       if (this.sizePct == null || !this.portfolio.value) return null;
       return this.portfolio.value * this.sizePct / 100;
     },
+    // Shown in the lot currency first (Settings → Position Sizing), US$ by default.
+    sizeLot() { return lotAmount(this.sizeInBase, this.portfolio, this.fxRates); },
     sizeInQuote() {
       if (this.sizeInBase == null || this.baseToQuoteRate == null) return null;
       return this.sizeInBase * this.baseToQuoteRate;
@@ -267,7 +269,8 @@ export const MarketCheck = {
         get("/api/settings/portfolio"),
         get("/api/settings/fx-rates"),
       ]);
-      this.portfolio = { value: Number(portfolio.value) || 0, currency: portfolio.currency || "AUD" };
+      this.portfolio = { value: Number(portfolio.value) || 0, currency: portfolio.currency || "AUD",
+                         lot_currency: portfolio.lot_currency || "USD" };
       this.fxRates = fx || {};
     } catch (e) { console.error(e); }
     await this.recompute();
@@ -282,8 +285,8 @@ export const MarketCheck = {
         <span :class="sizeBadge(preview.position_size_level)">
           {{ preview.position_size_level }} — {{ preview.position_size_pct }}%
         </span>
-        <div v-if="sizeInBase != null" class="position-banner-amounts">
-          {{ fmtCcy(sizeInBase, baseCcy) }} {{ baseCcy }}<template v-if="showQuote && sizeInQuote != null"> · ≈ {{ fmtCcy(sizeInQuote, quoteCcy) }} {{ quoteCcy }}</template>
+        <div v-if="sizeLot" class="position-banner-amounts">
+          {{ fmtCcy(sizeLot.main[0], sizeLot.main[1]) }} {{ sizeLot.main[1] }}<template v-if="sizeLot.alt"> · ≈ {{ fmtCcy(sizeLot.alt[0], sizeLot.alt[1]) }} {{ sizeLot.alt[1] }}</template>
           <span v-if="showQuote && baseToQuoteRate != null" class="text-muted">&nbsp;({{ quoteCcy }}/{{ baseCcy }} @ {{ baseToQuoteRate.toFixed(4) }})</span>
         </div>
       </div>

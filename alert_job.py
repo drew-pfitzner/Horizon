@@ -378,7 +378,7 @@ def _fx(rates, frm, to):
 
 
 def _summary_context(db):
-    """What the summary push needs to say "A$163" and "lot 3, 2.0% room":
+    """What the summary push needs to say "US$105" and "lot 3, 2.0% room":
     today's lot size from the latest market check, and each open position as
     a % of the stored portfolio value. Anything unknown is left out."""
     port = get_setting("portfolio", {}) or {}
@@ -387,20 +387,29 @@ def _summary_context(db):
     except (TypeError, ValueError):
         value = 0.0
     ccy = (port.get("currency") or "AUD").upper()
+    rates = get_setting("fx_rates", {}) or {}
+    # The lot is shown in the trade currency (Settings → Position Sizing,
+    # USD by default since the stocks are US); without a rate it stays in the
+    # portfolio's own currency rather than being wrong.
+    lot_ccy = (get_setting("lot_currency", "USD") or "USD").upper()
+    if lot_ccy != "USD":          # "BASE": the portfolio's own currency
+        lot_ccy = ccy
+    lot_fx = _fx(rates, ccy, lot_ccy)
+    if lot_fx is None:
+        lot_ccy, lot_fx = ccy, 1.0
     row = db.execute("SELECT position_size_pct FROM market_check "
                      "ORDER BY date DESC LIMIT 1").fetchone()
     lot_pct = row["position_size_pct"] if row else None
     gate = db.execute("SELECT crash_risk, position_size_level FROM market_check "
                       "ORDER BY date DESC LIMIT 1").fetchone()
     sched = fee_schedule()
-    ctx = {"ccy": ccy, "lot_pct": lot_pct, "fees": sched,
+    ctx = {"ccy": lot_ccy, "lot_pct": lot_pct, "fees": sched,
            "risk": gate["position_size_level"] if gate else None,
            "crash_risk": gate["crash_risk"] if gate else None,
            "research": watch_sync.research_state(db),
-           "lot_base": value * lot_pct / 100 if value and lot_pct else None,
+           "lot_base": value * lot_pct / 100 * lot_fx if value and lot_pct else None,
            "cap_pct": float(get_setting("max_position_pct", 5.0) or 5.0),
            "positions": {}}
-    rates = get_setting("fx_rates", {}) or {}
     agg = {}
     for t in db.execute("SELECT ticker, entry_price, shares, entry_fee, currency "
                         "FROM trades WHERE exit_date IS NULL").fetchall():
@@ -549,6 +558,7 @@ def run_checks(provisional=False, scheduled=False):
 
         summary = {"checked": checked, "fired": fired, "failed": failed,
                    "at": now_et.isoformat()}
+        _stamp_run(now_et)
         # Taken after the sends above are committed, so this run's pushes
         # already read as "alerted". A snapshot failure never fails the check.
         try:
@@ -800,11 +810,49 @@ def next_check_at(now_et=None):
     return next_check(now_et)[0]
 
 
+LAST_RUN_KEY = "alert_last_run_at"
+
+
+def _stamp_run(now_et):
+    set_setting(LAST_RUN_KEY, now_et.isoformat(timespec="seconds"))
+
+
+def missed_slot(now_et=None):
+    """The slot a boot catch-up should make up for, or None.
+
+    Only a slot that passed with no check run since it counts. Any restart
+    (the 2am auto-update, a Windows reboot, a power cut) used to fire a full
+    check at boot, which pushed at odd hours and then left the real slot with
+    nothing new to say. With no stamp yet (first boot on this code) it stamps
+    a baseline instead of firing."""
+    now_et = now_et or datetime.now(ET)
+    last = get_setting(LAST_RUN_KEY, None)
+    if not last:
+        _stamp_run(now_et)
+        return None
+    try:
+        last_dt = datetime.fromisoformat(last)
+    except (TypeError, ValueError):
+        last_dt = None
+    prev = alert_schedule.prev_slot(now_et, schedule_config(), local_zone())
+    if not prev:
+        return None
+    if last_dt is not None and last_dt.tzinfo is None:
+        last_dt = last_dt.replace(tzinfo=ET)
+    return prev if (last_dt is None or last_dt < prev[0]) else None
+
+
 def _loop():
-    # On boot: catch up immediately on anything missed while the box was off.
+    # On boot: catch up only if a scheduled check was missed while the box
+    # was off (see missed_slot); a restart between slots sends nothing.
     if get_setting("alert_enabled", False):
-        _append("Boot catch-up run")
-        run_checks()
+        missed = missed_slot()
+        if missed:
+            at = missed[0].astimezone(local_zone())
+            _append(f"Boot catch-up run (missed the {at:%a %d %b %H:%M} check)")
+            run_checks()
+        else:
+            _append("Boot: no check missed")
     else:
         age = _snapshot_age_hours()
         if age is None or age > 20:

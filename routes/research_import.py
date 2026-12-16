@@ -154,7 +154,7 @@ def put_schedule():
             assert 0 <= day <= 6
         except (TypeError, ValueError, AssertionError):
             return jsonify({"success": False, "error": "day must be 0 (Mon) - 6 (Sun)"}), 400
-        set_setting("prefill_day", day)
+        set_setting(prefill_job._DAY_KEY, day)
     if "time" in p:
         t = (p.get("time") or "").strip()
         try:
@@ -162,7 +162,7 @@ def put_schedule():
             assert 0 <= hh <= 23 and 0 <= mm <= 59
         except (ValueError, AttributeError, AssertionError):
             return jsonify({"success": False, "error": "time must be HH:MM"}), 400
-        set_setting("prefill_time", f"{hh:02d}:{mm:02d}")
+        set_setting(prefill_job._TIME_KEY, f"{hh:02d}:{mm:02d}")
     return jsonify({"success": True, "data": prefill_job.schedule_info()})
 
 
